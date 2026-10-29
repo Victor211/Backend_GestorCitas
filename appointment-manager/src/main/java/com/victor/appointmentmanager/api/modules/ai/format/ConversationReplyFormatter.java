@@ -36,6 +36,7 @@ import java.util.stream.IntStream;
 @RequiredArgsConstructor
 public class ConversationReplyFormatter {
 
+    private static final DateTimeFormatter DAY_MONTH_FORMATTER = DateTimeFormatter.ofPattern("dd/MM");
     private static final DateTimeFormatter LOCAL_DATE_FORMATTER =
             DateTimeFormatter.ofPattern("d 'de' MMMM 'de' yyyy", Locale.of("es", "ES"));
     private static final DateTimeFormatter LOCAL_TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm");
@@ -49,9 +50,12 @@ public class ConversationReplyFormatter {
      * presentación: WhatsApp no debe recibir un mensaje larguísimo aunque un día tenga muchísimos
      * slots libres. No limita cuántos slots calcula/trae AppointmentService (ver
      * ConversationServiceImpl#MAX_AVAILABILITY_SLOTS_PER_EMPLOYEE para ese tope, que ahora solo
-     * evita traer de más, no trunca la presentación).
+     * evita traer de más, no trunca la presentación). Cuando una franja tiene más, se indica
+     * cuántos horarios más existen en vez de omitirlos en silencio.
      */
-    private static final int MAX_SLOTS_PER_PERIOD = 6;
+    private static final int MAX_SLOTS_PER_PERIOD = 8;
+    private static final String SLOT_PICK_PROMPT =
+            "¿Qué horario preferís? También podés indicarme otra hora y verifico si está disponible.";
 
     private final GuaraniAmountFormatter guaraniAmountFormatter;
 
@@ -202,7 +206,7 @@ public class ConversationReplyFormatter {
         ZonedDateTime localStart = startAt.atZone(ZoneId.of(business.getTimezone()));
         return employeeDisplayName(employee) + " está disponible " + describeDate(localStart)
                 + " a las " + LOCAL_TIME_FORMATTER.format(localStart) + " para " + service.getName()
-                + " por " + guaraniAmountFormatter.format(service.getPrice()) + ". ¿Confirmás?";
+                + " por " + guaraniAmountFormatter.format(service.getPrice()) + ". ¿Confirmás?\n\nRespondé con Sí o No.";
     }
 
     /**
@@ -318,56 +322,68 @@ public class ConversationReplyFormatter {
      * Lista de horarios reales (ya descontando Appointments existentes y respetando la duración
      * del Service) para un único conjunto de candidatos, agrupados por día. Usado cuando solo un
      * empleado realiza el servicio consultado (o el cliente ya especificó cuál).
+     *
+     * @param queryLimit tope con el que se pidió la consulta de horarios. Si {@code slots} lo
+     *                   alcanzó, puede haber más horarios que no se trajeron y la respuesta no
+     *                   afirma que la lista esté completa.
      */
-    public String formatAvailabilityList(Business business, Service service, List<Instant> slots) {
+    public String formatAvailabilityList(Business business, Service service, List<Instant> slots, int queryLimit) {
         if (slots.isEmpty()) {
             return "Por ahora no encontré horarios disponibles para " + service.getName()
                     + ". ¿Querés que probemos otro servicio o día?";
         }
         ZoneId zone = ZoneId.of(business.getTimezone());
         return "Claro 😊 Para " + service.getName() + " tenemos estas opciones:\n\n"
-                + formatSlotsByDay(slots, zone) + "\n\n¿qué día y hora preferís?";
+                + formatSlotsByDay(slots, zone, slots.size() >= queryLimit) + "\n\n" + SLOT_PICK_PROMPT;
     }
 
     /**
      * Lista de horarios reales agrupados por empleado (y, dentro de cada uno, por día). Usado
-     * cuando más de un empleado realiza el servicio consultado.
+     * cuando más de un empleado realiza el servicio consultado. {@code queryLimit}: ver
+     * {@link #formatAvailabilityList}; se evalúa por empleado.
      */
     public String formatEmployeeAvailability(Business business, Service service,
-                                              Map<Employee, List<Instant>> slotsByEmployee) {
+                                              Map<Employee, List<Instant>> slotsByEmployee, int queryLimit) {
         ZoneId zone = ZoneId.of(business.getTimezone());
         String blocks = slotsByEmployee.entrySet().stream()
                 .filter(entry -> !entry.getValue().isEmpty())
-                .map(entry -> employeeDisplayName(entry.getKey()) + "\n" + formatSlotsByDay(entry.getValue(), zone))
+                .map(entry -> employeeDisplayName(entry.getKey()) + "\n"
+                        + formatSlotsByDay(entry.getValue(), zone, entry.getValue().size() >= queryLimit))
                 .collect(Collectors.joining("\n\n"));
         if (blocks.isBlank()) {
             return "Por ahora no encontré horarios disponibles para " + service.getName()
                     + ". ¿Querés que probemos otro servicio o día?";
         }
-        return "Para " + service.getName() + ":\n\n" + blocks + "\n\n¿Cuál preferís?";
+        return "Para " + service.getName() + ":\n\n" + blocks + "\n\n"
+                + "¿Con quién y qué horario preferís? También podés indicarme otra hora y verifico si está disponible.";
     }
 
     /**
      * Agrupa los slots reales, primero por día y, dentro de cada día, por franja horaria
-     * (Mañana/Tarde) en vez de una única lista plana — puramente presentación: la entrada ya viene
-     * filtrada/calculada por AppointmentService, esto solo decide cómo mostrarla.
+     * (por la mañana / por la tarde) en vez de una única lista plana — puramente presentación: la
+     * entrada ya viene filtrada/calculada por AppointmentService, esto solo decide cómo mostrarla.
+     * Si {@code partial}, la consulta alcanzó su tope: el último día puede tener más horarios de los
+     * recibidos.
      */
-    private String formatSlotsByDay(List<Instant> slots, ZoneId zone) {
+    private String formatSlotsByDay(List<Instant> slots, ZoneId zone, boolean partial) {
         Map<LocalDate, List<Instant>> byDate = slots.stream()
                 .collect(Collectors.groupingBy(instant -> instant.atZone(zone).toLocalDate(),
                         LinkedHashMap::new, Collectors.toList()));
+        LocalDate lastDate = byDate.keySet().stream().reduce((first, second) -> second).orElse(null);
         return byDate.entrySet().stream()
-                .map(entry -> describeDayLabel(entry.getKey(), zone) + ":\n" + formatByPeriod(entry.getValue(), zone))
+                .map(entry -> describeDayLabel(entry.getKey(), zone) + ":\n"
+                        + formatByPeriod(entry.getValue(), zone, partial && entry.getKey().equals(lastDate)))
                 .collect(Collectors.joining("\n"));
     }
 
     /**
-     * Divide los slots (ya en orden cronológico) de un mismo día en "Mañana" (antes de las 12:00
-     * hora local) y "Tarde" (12:00 en adelante), omitiendo la franja que no tenga horarios. Cada
-     * franja se recorta a {@link #MAX_SLOTS_PER_PERIOD} para no alargar el mensaje de WhatsApp,
-     * conservando siempre los horarios más tempranos de esa franja.
+     * Divide los slots (ya en orden cronológico) de un mismo día en "por la mañana" (antes de las
+     * 12:00 hora local) y "por la tarde" (12:00 en adelante), omitiendo la franja que no tenga
+     * horarios. Cada franja muestra como máximo {@link #MAX_SLOTS_PER_PERIOD} (los más tempranos) e
+     * indica cuántos más hay. Si {@code partial}, la última franja del día puede tener más horarios
+     * de los recibidos y no se afirma que esté completa.
      */
-    private String formatByPeriod(List<Instant> daySlots, ZoneId zone) {
+    private String formatByPeriod(List<Instant> daySlots, ZoneId zone, boolean partial) {
         List<Instant> morning = daySlots.stream()
                 .filter(instant -> instant.atZone(zone).toLocalTime().isBefore(AFTERNOON_START))
                 .toList();
@@ -377,32 +393,43 @@ public class ConversationReplyFormatter {
 
         List<String> lines = new ArrayList<>();
         if (!morning.isEmpty()) {
-            lines.add("• Mañana: " + formatTimes(morning, zone));
+            lines.add("• Por la mañana: " + formatTimes(morning, zone, partial && afternoon.isEmpty()));
         }
         if (!afternoon.isEmpty()) {
-            lines.add("• Tarde: " + formatTimes(afternoon, zone));
+            lines.add("• Por la tarde: " + formatTimes(afternoon, zone, partial));
         }
         return String.join("\n", lines);
     }
 
-    private String formatTimes(List<Instant> periodSlots, ZoneId zone) {
-        return periodSlots.stream()
+    private String formatTimes(List<Instant> periodSlots, ZoneId zone, boolean mayHaveMore) {
+        String shown = periodSlots.stream()
                 .limit(MAX_SLOTS_PER_PERIOD)
                 .map(instant -> LOCAL_TIME_FORMATTER.format(instant.atZone(zone)))
                 .collect(Collectors.joining(", "));
+        int hidden = periodSlots.size() - MAX_SLOTS_PER_PERIOD;
+        if (hidden > 0) {
+            String count = hidden == 1 ? "1 horario" : hidden + " horarios";
+            return shown + (mayHaveMore ? "… y al menos " + count + " más" : "… y " + count + " más");
+        }
+        return mayHaveMore ? shown + "… y puede haber más horarios" : shown;
     }
 
-    /** "Hoy"/"Mañana" para esos dos casos especiales; el nombre del día (ej. "Jueves") en el resto. */
+    /**
+     * Etiqueta del día. Hoy/mañana llevan además el día y la fecha ("Mañana (martes 28/10)") para no
+     * confundirse con la franja "por la mañana"; el resto, "Jueves 29/10".
+     */
     private String describeDayLabel(LocalDate date, ZoneId zone) {
         LocalDate today = LocalDate.now(zone);
+        Locale es = Locale.of("es", "ES");
+        String dayName = date.getDayOfWeek().getDisplayName(TextStyle.FULL, es);
+        String dayAndDate = dayName + " " + DAY_MONTH_FORMATTER.format(date);
         if (date.equals(today)) {
-            return "Hoy";
+            return "Hoy (" + dayAndDate + ")";
         }
         if (date.equals(today.plusDays(1))) {
-            return "Mañana";
+            return "Mañana (" + dayAndDate + ")";
         }
-        String name = date.getDayOfWeek().getDisplayName(TextStyle.FULL, Locale.of("es", "ES"));
-        return name.substring(0, 1).toUpperCase(Locale.of("es", "ES")) + name.substring(1);
+        return dayAndDate.substring(0, 1).toUpperCase(es) + dayAndDate.substring(1);
     }
 
     /** Respuesta directa de sí/no para una consulta puntual de disponibilidad (intent CHECK_AVAILABILITY). */
@@ -415,6 +442,12 @@ public class ConversationReplyFormatter {
         }
         return employee.getFirstName() + " no está disponible a las " + time
                 + ". ¿Quieres que te muestre otro horario?";
+    }
+
+    /** Ningún profesional habilitado está libre en ese horario puntual. */
+    public String noAvailabilityAt(ZonedDateTime localStart) {
+        return "No hay disponibilidad " + describeDate(localStart) + " a las "
+                + LOCAL_TIME_FORMATTER.format(localStart) + ". ¿Querés probar otro horario?";
     }
 
     public String describeDate(ZonedDateTime localStart) {

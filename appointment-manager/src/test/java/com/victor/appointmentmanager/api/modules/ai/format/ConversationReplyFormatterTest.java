@@ -77,12 +77,12 @@ class ConversationReplyFormatterTest {
                 at(LocalTime.of(8, 0)), at(LocalTime.of(8, 30)), at(LocalTime.of(10, 0)),
                 at(LocalTime.of(14, 0)), at(LocalTime.of(14, 30)), at(LocalTime.of(16, 0)));
 
-        String reply = formatter.formatAvailabilityList(business, corteBarba, slots);
+        String reply = formatter.formatAvailabilityList(business, corteBarba, slots, 100);
 
-        assertThat(reply).contains("• Mañana: 08:00, 08:30, 10:00");
-        assertThat(reply).contains("• Tarde: 14:00, 14:30, 16:00");
+        assertThat(reply).contains("• Por la mañana: 08:00, 08:30, 10:00");
+        assertThat(reply).contains("• Por la tarde: 14:00, 14:30, 16:00");
         // Mañana antes que Tarde en el texto.
-        assertThat(reply.indexOf("Mañana:")).isLessThan(reply.indexOf("Tarde:"));
+        assertThat(reply.indexOf("Por la mañana:")).isLessThan(reply.indexOf("Por la tarde:"));
     }
 
     // Caso 2: solo mañana -> no debe aparecer la franja Tarde.
@@ -91,10 +91,10 @@ class ConversationReplyFormatterTest {
         List<Instant> slots = List.of(
                 at(LocalTime.of(8, 0)), at(LocalTime.of(9, 0)), at(LocalTime.of(10, 30)));
 
-        String reply = formatter.formatAvailabilityList(business, corteBarba, slots);
+        String reply = formatter.formatAvailabilityList(business, corteBarba, slots, 100);
 
-        assertThat(reply).contains("• Mañana: 08:00, 09:00, 10:30");
-        assertThat(reply).doesNotContain("Tarde");
+        assertThat(reply).contains("• Por la mañana: 08:00, 09:00, 10:30");
+        assertThat(reply).doesNotContain("Por la tarde");
     }
 
     // Caso 3: solo tarde -> no debe aparecer la franja Mañana.
@@ -103,10 +103,10 @@ class ConversationReplyFormatterTest {
         List<Instant> slots = List.of(
                 at(LocalTime.of(13, 0)), at(LocalTime.of(14, 30)), at(LocalTime.of(17, 0)));
 
-        String reply = formatter.formatAvailabilityList(business, corteBarba, slots);
+        String reply = formatter.formatAvailabilityList(business, corteBarba, slots, 100);
 
-        assertThat(reply).contains("• Tarde: 13:00, 14:30, 17:00");
-        assertThat(reply).doesNotContain("Mañana");
+        assertThat(reply).contains("• Por la tarde: 13:00, 14:30, 17:00");
+        assertThat(reply).doesNotContain("Por la mañana");
     }
 
     @Test
@@ -114,11 +114,11 @@ class ConversationReplyFormatterTest {
         List<Instant> slots = List.of(
                 at(LocalTime.of(9, 0)), at(LocalTime.of(8, 0)), at(LocalTime.of(11, 30)));
 
-        String reply = formatter.formatAvailabilityList(business, corteBarba, slots);
+        String reply = formatter.formatAvailabilityList(business, corteBarba, slots, 100);
 
         // Se conserva el orden de la lista de entrada (que AppointmentService ya entrega
         // cronológicamente); el formatter no reordena por su cuenta.
-        assertThat(reply).contains("• Mañana: 09:00, 08:00, 11:30");
+        assertThat(reply).contains("• Por la mañana: 09:00, 08:00, 11:30");
     }
 
     @Test
@@ -126,10 +126,10 @@ class ConversationReplyFormatterTest {
         Instant justBeforeNoon = at(LocalTime.NOON).minusSeconds(1);
         Instant exactlyNoon = at(LocalTime.NOON);
 
-        String reply = formatter.formatAvailabilityList(business, corteBarba, List.of(justBeforeNoon, exactlyNoon));
+        String reply = formatter.formatAvailabilityList(business, corteBarba, List.of(justBeforeNoon, exactlyNoon), 100);
 
-        assertThat(reply).contains("• Mañana: 11:59");
-        assertThat(reply).contains("• Tarde: 12:00");
+        assertThat(reply).contains("• Por la mañana: 11:59");
+        assertThat(reply).contains("• Por la tarde: 12:00");
     }
 
     @Test
@@ -140,26 +140,134 @@ class ConversationReplyFormatterTest {
         // zona corra la JVM del test ni el offset exacto vigente.
         Instant utcAfternoonForAsuncion = ZonedDateTime.of(day, LocalTime.of(20, 0), ZoneId.of("UTC")).toInstant();
 
-        String reply = formatter.formatAvailabilityList(business, corteBarba, List.of(utcAfternoonForAsuncion));
+        String reply = formatter.formatAvailabilityList(business, corteBarba, List.of(utcAfternoonForAsuncion), 100);
 
-        assertThat(reply).contains("Tarde:");
-        assertThat(reply).doesNotContain("Mañana:");
+        assertThat(reply).contains("Por la tarde:");
+        assertThat(reply).doesNotContain("Por la mañana:");
     }
 
     @Test
-    void perPeriodDisplayCapKeepsEarliestSlotsFirst() {
-        List<Instant> manyMorningSlots = List.of(
-                at(LocalTime.of(8, 0)), at(LocalTime.of(8, 30)), at(LocalTime.of(9, 0)),
-                at(LocalTime.of(9, 30)), at(LocalTime.of(10, 0)), at(LocalTime.of(10, 30)),
-                at(LocalTime.of(11, 0)), at(LocalTime.of(11, 30)));
+    void sixSlotsAreAllShownWithoutAnyMoreNotice() {
+        List<Instant> slots = slotsFrom(LocalTime.of(8, 0), 6);
 
-        String reply = formatter.formatAvailabilityList(business, corteBarba, manyMorningSlots);
+        String reply = formatter.formatAvailabilityList(business, corteBarba, slots, 100);
 
-        // Tope de presentación por franja (6): se listan los 6 primeros (más tempranos), nunca
-        // los 8 reales — el cálculo real de disponibilidad no cambia, solo cuántos se muestran.
-        assertThat(reply).contains("• Mañana: 08:00, 08:30, 09:00, 09:30, 10:00, 10:30");
-        assertThat(reply).doesNotContain("11:00");
-        assertThat(reply).doesNotContain("11:30");
+        assertThat(reply).contains("• Por la mañana: 08:00, 08:30, 09:00, 09:30, 10:00, 10:30");
+        assertThat(reply).doesNotContain("más").doesNotContain("…");
+    }
+
+    // Caso reportado en GS-BOT-007: un profesional hasta las 12:00 tiene 8 arranques de 30 min.
+    @Test
+    void eightSlotsAreAllShownWithoutAnyMoreNotice() {
+        List<Instant> slots = slotsFrom(LocalTime.of(8, 0), 8);
+
+        String reply = formatter.formatAvailabilityList(business, corteBarba, slots, 100);
+
+        assertThat(reply).contains("• Por la mañana: 08:00, 08:30, 09:00, 09:30, 10:00, 10:30, 11:00, 11:30");
+        assertThat(reply).doesNotContain("más").doesNotContain("…");
+    }
+
+    @Test
+    void moreThanEightSlotsShowTheFirstEightAndTheRealRemainingCount() {
+        List<Instant> slots = slotsFrom(LocalTime.of(6, 0), 12); // 06:00 .. 11:30, todos de mañana
+
+        String reply = formatter.formatAvailabilityList(business, corteBarba, slots, 100);
+
+        assertThat(reply).contains("• Por la mañana: 06:00, 06:30, 07:00, 07:30, 08:00, 08:30, 09:00, 09:30… y 4 horarios más");
+        assertThat(reply).doesNotContain("10:00").doesNotContain("al menos");
+    }
+
+    @Test
+    void morningAndAfternoonAreCappedIndependently() {
+        List<Instant> slots = slotsFrom(LocalTime.of(8, 0), 11); // 8 de mañana + 12:00, 12:30, 13:00
+
+        String reply = formatter.formatAvailabilityList(business, corteBarba, slots, 100);
+
+        assertThat(reply).contains("• Por la mañana: 08:00, 08:30, 09:00, 09:30, 10:00, 10:30, 11:00, 11:30\n");
+        assertThat(reply).contains("• Por la tarde: 12:00, 12:30, 13:00");
+        assertThat(reply).doesNotContain("más horarios").doesNotContain("…");
+    }
+
+    @Test
+    void singularRemainingSlotSaysHorarioNotHorarios() {
+        String reply = formatter.formatAvailabilityList(business, corteBarba, slotsFrom(LocalTime.of(6, 0), 9), 100);
+
+        assertThat(reply).contains("… y 1 horario más");
+    }
+
+    @Test
+    void reachingTheQueryLimitNeverClaimsTheListIsComplete() {
+        List<Instant> slots = slotsFrom(LocalTime.of(8, 0), 6);
+
+        String reply = formatter.formatAvailabilityList(business, corteBarba, slots, 6);
+
+        assertThat(reply).contains("10:30… y puede haber más horarios");
+    }
+
+    @Test
+    void partialListWithHiddenSlotsSaysAtLeast() {
+        List<Instant> slots = slotsFrom(LocalTime.of(6, 0), 10);
+
+        String reply = formatter.formatAvailabilityList(business, corteBarba, slots, 10);
+
+        assertThat(reply).contains("… y al menos 2 horarios más");
+    }
+
+    @Test
+    void onlyTheLastDayOfAPartialListIsMarkedAsPossiblyIncomplete() {
+        List<Instant> slots = List.of(
+                at(LocalTime.of(9, 0)),
+                ZonedDateTime.of(day.plusDays(1), LocalTime.of(9, 0), ZONE).toInstant());
+
+        String reply = formatter.formatAvailabilityList(business, corteBarba, slots, 2);
+
+        assertThat(reply).contains("09:00\n").containsOnlyOnce("puede haber más horarios");
+    }
+
+    @Test
+    void dayLabelAndPeriodLabelAreNeverTheSameWord() {
+        LocalDate tomorrow = LocalDate.now(ZONE).plusDays(1);
+        List<Instant> slots = List.of(
+                ZonedDateTime.of(tomorrow, LocalTime.of(8, 0), ZONE).toInstant(),
+                ZonedDateTime.of(tomorrow, LocalTime.of(15, 0), ZONE).toInstant());
+
+        String reply = formatter.formatAvailabilityList(business, corteBarba, slots, 100);
+
+        assertThat(reply).contains("Mañana (").contains("• Por la mañana: 08:00").contains("• Por la tarde: 15:00");
+        assertThat(reply).doesNotContain("Mañana: Mañana").doesNotContain("• Mañana");
+        assertThat(reply).containsOnlyOnce("Mañana (");
+    }
+
+    @Test
+    void replyEndsInvitingToPickOrProposeAnotherHour() {
+        String single = formatter.formatAvailabilityList(business, corteBarba, slotsFrom(LocalTime.of(8, 0), 2), 100);
+        Map<Employee, List<Instant>> byEmployee = new LinkedHashMap<>();
+        byEmployee.put(juan, slotsFrom(LocalTime.of(8, 0), 2));
+        byEmployee.put(victor, slotsFrom(LocalTime.of(9, 0), 2));
+        String multiple = formatter.formatEmployeeAvailability(business, corteBarba, byEmployee, 100);
+
+        assertThat(single).endsWith("También podés indicarme otra hora y verifico si está disponible.");
+        assertThat(multiple).endsWith("También podés indicarme otra hora y verifico si está disponible.");
+    }
+
+    @Test
+    void eachEmployeeIsMarkedPartialIndependently() {
+        Map<Employee, List<Instant>> byEmployee = new LinkedHashMap<>();
+        byEmployee.put(juan, slotsFrom(LocalTime.of(8, 0), 3));   // alcanza el tope de 3
+        byEmployee.put(victor, slotsFrom(LocalTime.of(8, 0), 2)); // no lo alcanza
+        String reply = formatter.formatEmployeeAvailability(business, corteBarba, byEmployee, 3);
+
+        assertThat(reply).containsOnlyOnce("puede haber más horarios");
+        assertThat(reply.indexOf("puede haber más horarios")).isLessThan(reply.indexOf("Victor Chamorro"));
+    }
+
+    /** {@code count} horarios consecutivos de 30 minutos desde {@code start} en el día de prueba. */
+    private List<Instant> slotsFrom(LocalTime start, int count) {
+        List<Instant> result = new java.util.ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            result.add(at(start.plusMinutes(30L * i)));
+        }
+        return result;
     }
 
     @Test
@@ -168,18 +276,30 @@ class ConversationReplyFormatterTest {
         slotsByEmployee.put(juan, List.of(at(LocalTime.of(10, 0)), at(LocalTime.of(15, 0))));
         slotsByEmployee.put(victor, List.of(at(LocalTime.of(9, 0))));
 
-        String reply = formatter.formatEmployeeAvailability(business, corteBarba, slotsByEmployee);
+        String reply = formatter.formatEmployeeAvailability(business, corteBarba, slotsByEmployee, 100);
 
         assertThat(reply).contains("Juan Gómez");
         assertThat(reply).contains("Victor Chamorro");
-        assertThat(reply).contains("• Mañana: 10:00");
-        assertThat(reply).contains("• Tarde: 15:00");
-        assertThat(reply).contains("• Mañana: 09:00");
+        assertThat(reply).contains("• Por la mañana: 10:00");
+        assertThat(reply).contains("• Por la tarde: 15:00");
+        assertThat(reply).contains("• Por la mañana: 09:00");
+    }
+
+    @Test
+    void confirmationQuestionKeepsTheDetailsAndEndsAskingForYesOrNo() {
+        LocalDate tomorrow = LocalDate.now(ZONE).plusDays(1);
+        Instant startAt = ZonedDateTime.of(tomorrow, LocalTime.of(10, 0), ZONE).toInstant();
+
+        String reply = formatter.confirmationQuestion(business, corteBarba, juan, startAt);
+
+        String expectedDetails = "Juan Gómez está disponible mañana a las 10:00 para Corte Barba por "
+                + new GuaraniAmountFormatter().format(corteBarba.getPrice()) + ". ¿Confirmás?";
+        assertThat(reply).isEqualTo(expectedDetails + "\n\nRespondé con Sí o No.");
     }
 
     @Test
     void emptySlotListStillRepliesWithNoAvailabilityMessage() {
-        String reply = formatter.formatAvailabilityList(business, corteBarba, List.of());
+        String reply = formatter.formatAvailabilityList(business, corteBarba, List.of(), 100);
 
         assertThat(reply).contains("no encontré horarios disponibles");
         assertThat(reply).doesNotContain("•");

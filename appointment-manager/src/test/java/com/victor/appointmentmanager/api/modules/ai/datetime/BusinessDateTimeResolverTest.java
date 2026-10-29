@@ -392,4 +392,42 @@ class BusinessDateTimeResolverTest {
         assertThat(today().resolve("29 de octubre de 2026 a las 13:00 UTC", ASUNCION))
                 .isEqualTo(Instant.parse("2026-10-29T13:00:00Z"));
     }
+
+    @Test
+    void resolveBareTimeRecognizesTheCommonWhatsAppFormats() {
+        LocalDate date = LocalDate.of(2026, 8, 10);
+        Instant expected = ZonedDateTime.of(date, LocalTime.of(18, 0), ZoneId.of(ASUNCION)).toInstant();
+
+        for (String format : new String[]{"18hs", "18 hs", "18h", "18", "18:00", "a las 18", "18 horas",
+                "6 de la tarde", " 18HS "}) {
+            assertThat(resolver.resolveBareTime(format, date, ASUNCION)).as(format).contains(expected);
+        }
+        assertThat(resolver.resolveBareTime("9 de la noche", date, ASUNCION)).contains(
+                ZonedDateTime.of(date, LocalTime.of(21, 0), ZoneId.of(ASUNCION)).toInstant());
+        assertThat(resolver.resolveBareTime("10 de la mañana", date, ASUNCION)).contains(
+                ZonedDateTime.of(date, LocalTime.of(10, 0), ZoneId.of(ASUNCION)).toInstant());
+    }
+
+    @Test
+    void resolveBareTimeIgnoresMessagesThatAreNotJustAnHourOrHaveNoDate() {
+        LocalDate date = LocalDate.of(2026, 8, 10);
+
+        for (String text : new String[]{"mañana", "Corte Premium", "sí", "18 personas", "10 de agosto", "1.5", ""}) {
+            assertThat(resolver.resolveBareTime(text, date, ASUNCION)).as(text).isEmpty();
+        }
+        assertThat(resolver.resolveBareTime("18hs", null, ASUNCION)).isEmpty();
+        assertThat(resolver.resolveBareTime(null, date, ASUNCION)).isEmpty();
+    }
+
+    @Test
+    void resolveBareTimeRejectsInvalidAndAsksForAmbiguousHours() {
+        LocalDate date = LocalDate.of(2026, 8, 10);
+
+        assertThatThrownBy(() -> resolver.resolveBareTime("25", date, ASUNCION)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> resolver.resolveBareTime("18:75", date, ASUNCION))
+                .isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> resolver.resolveBareTime("5", date, ASUNCION))
+                .isInstanceOf(AmbiguousTimeException.class);
+        assertThat(resolver.resolveBareTime("9", date, ASUNCION)).isPresent();
+    }
 }

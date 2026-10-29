@@ -109,8 +109,11 @@ public class ConversationServiceImpl implements ConversationService {
             "Se me perdieron los datos de la reserva. ¿Podés indicarme de nuevo el servicio y el horario?";
     private static final String PROPOSAL_EXPIRED_REPLY =
             "Esa propuesta ya venció. ¿Querés que revisemos de nuevo el horario?";
-    private static final String NO_AVAILABILITY_AT_TIME_REPLY =
-            "No hay disponibilidad para ese horario. ¿Quieres probar otra hora?";
+    private static final String INVALID_TIME_REPLY = "Esa hora no es válida. ¿A qué hora te gustaría?";
+    private static final String ASK_OTHER_DATE_REPLY = "Sin problema. ¿Para qué día te gustaría?";
+    /** El cliente pide expresamente cambiar de día (no solo de hora): no se conserva la fecha. */
+    private static final Pattern EXPLICIT_DATE_CHANGE_REQUEST = Pattern.compile(
+            "(?i)otr[oa]\\s+(?:d[ií]a|fecha)|cambiar\\s+(?:el\\s+|de\\s+)?d[ií]a");
     private static final String NO_APPOINTMENT_FOUND_REPLY =
             "No encontré ninguna reserva asociada a este número.";
 
@@ -127,6 +130,12 @@ public class ConversationServiceImpl implements ConversationService {
      * tarde (antes era 5, lo que en la práctica truncaba casi siempre en horarios de la mañana).
      */
     private static final int MAX_AVAILABILITY_SLOTS_PER_EMPLOYEE = 20;
+    /**
+     * Tope de la consulta de UN día: 48 = 24 h / paso de 30 min de AppointmentService, o sea todos
+     * los arranques posibles en un día. Un día pedido con fecha explícita nunca queda cortado por
+     * este tope.
+     */
+    private static final int MAX_AVAILABILITY_SLOTS_PER_DAY = 48;
 
     /**
      * Expresión de hora "pelada" (sin fecha), opcionalmente con un marcador de tarde/mañana/noche.
@@ -287,6 +296,11 @@ public class ConversationServiceImpl implements ConversationService {
         if (EXPLICIT_RESTART_REQUEST.matcher(message).find()) {
             state.clearBookingDraft();
         }
+        if (EXPLICIT_DATE_CHANGE_REQUEST.matcher(message).find()) {
+            // "otro día": se descarta la fecha conservada; si el mismo mensaje trae una nueva, la IA la extrae.
+            state.setPendingDate(null);
+            state.setPendingStartAt(null);
+        }
 
         // Resolución determinista PRIMERO: si todavía no hay servicio elegido y el mensaje
         // coincide, exacto y normalizado, con un único Service activo, se resuelve sin pasar por
@@ -305,6 +319,16 @@ public class ConversationServiceImpl implements ConversationService {
                 state.setPendingServiceId(directMatch.get().getId());
                 DispatchOutcome outcome = advanceBookingFlow(business, state);
                 return finishFromOutcome(state, business, outcome, ConversationIntent.BOOK_APPOINTMENT,
+                        DETERMINISTIC_CONFIDENCE);
+            }
+        }
+
+        // Hora suelta ("19hs", "18", "a las 18"...) con fecha ya elegida y horario pendiente: se
+        // resuelve en Java, sin depender de que la IA la normalice.
+        if (state.getPendingDate() != null && state.getPendingStartAt() == null) {
+            Optional<DispatchOutcome> bareTime = applyBareTime(business, state, message);
+            if (bareTime.isPresent()) {
+                return finishFromOutcome(state, business, bareTime.get(), ConversationIntent.BOOK_APPOINTMENT,
                         DETERMINISTIC_CONFIDENCE);
             }
         }
@@ -532,7 +556,7 @@ public class ConversationServiceImpl implements ConversationService {
         }
 
         if (signal != ConfirmationSignal.UNRECOGNIZED) {
-            String reply = handleNegative(signal, state);
+            String reply = handleNegative(signal, state, business, message);
             return finish(state, business, reply, ConversationIntent.REJECT_APPOINTMENT,
                     DETERMINISTIC_CONFIDENCE, null);
         }
@@ -589,12 +613,17 @@ public class ConversationServiceImpl implements ConversationService {
         return DispatchOutcome.bookingConfirmed(response.getId(), replyFormatter.confirmationReply(business, response));
     }
 
-    private String handleNegative(ConfirmationSignal signal, ConversationState state) {
+    private String handleNegative(ConfirmationSignal signal, ConversationState state, Business business,
+                                  String message) {
         return switch (signal) {
             case NEGATIVE_TIME -> {
-                state.setPendingStartAt(null);
-                state.setPendingDate(null);
                 state.setStage(ConversationStage.COLLECTING);
+                if (EXPLICIT_DATE_CHANGE_REQUEST.matcher(message == null ? "" : message).find()) {
+                    state.setPendingStartAt(null);
+                    state.setPendingDate(null);
+                    yield ASK_OTHER_DATE_REPLY;
+                }
+                clearTimeKeepingDate(state, business);
                 yield ASK_OTHER_TIME_REPLY;
             }
             case NEGATIVE_EMPLOYEE -> {
@@ -611,6 +640,11 @@ public class ConversationServiceImpl implements ConversationService {
 
     private DispatchOutcome handleModificationDuringConfirmation(Business business, ConversationState state,
                                                                    String message) {
+        Optional<DispatchOutcome> bareTime = applyBareTime(business, state, message);
+        if (bareTime.isPresent()) {
+            return bareTime.get();
+        }
+
         ParsedAiReply parsed = askAi(business, state, message);
 
         boolean mentionedChange = parsed.serviceName() != null || parsed.employeeName() != null
@@ -714,8 +748,7 @@ public class ConversationServiceImpl implements ConversationService {
                         state.getPendingServiceId(), state.getPendingStartAt()).reason();
                 String reply = describeUnavailability(business, chosen.get(), state.getPendingServiceId(),
                         reason, state.getPendingStartAt());
-                state.setPendingStartAt(null);
-                state.setPendingDate(null);
+                clearTimeKeepingDate(state, business);
                 if (reason == AvailabilityReason.EMPLOYEE_CANNOT_PERFORM_SERVICE) {
                     // Un profesional explícito que no realiza el servicio no puede quedar "pegado":
                     // hay que volver a resolverlo (o preguntar) para el nuevo intento.
@@ -730,9 +763,10 @@ public class ConversationServiceImpl implements ConversationService {
         List<Employee> available = resolveAvailableEmployees(business, state.getPendingServiceId(),
                 state.getPendingStartAt());
         if (available.isEmpty()) {
-            state.setPendingStartAt(null);
-            state.setPendingDate(null);
-            return DispatchOutcome.reply(NO_AVAILABILITY_AT_TIME_REPLY);
+            String reply = replyFormatter.noAvailabilityAt(
+                    state.getPendingStartAt().atZone(ZoneId.of(business.getTimezone())));
+            clearTimeKeepingDate(state, business);
+            return DispatchOutcome.reply(reply);
         }
         if (available.size() > 1) {
             return DispatchOutcome.reply(replyFormatter.multipleEmployeesReply(business, available,
@@ -743,6 +777,44 @@ public class ConversationServiceImpl implements ConversationService {
         state.setPendingEmployeeId(onlyCandidate.getId());
         rememberEmployee(state, onlyCandidate);
         return null;
+    }
+
+    /**
+     * Descarta solo el horario propuesto y conserva la fecha (la local de {@code pendingStartAt} en
+     * la zona del negocio, o la {@code pendingDate} que ya hubiera), para que el cliente pueda
+     * responder únicamente con otra hora.
+     */
+    private void clearTimeKeepingDate(ConversationState state, Business business) {
+        if (state.getPendingStartAt() != null) {
+            state.setPendingDate(state.getPendingStartAt().atZone(ZoneId.of(business.getTimezone())).toLocalDate());
+        }
+        state.setPendingStartAt(null);
+    }
+
+    /**
+     * Mensaje que es solo una hora ("18hs", "18", "a las 18"...) contra la fecha ya conocida del
+     * borrador. Vacío si no hay fecha en contexto o el mensaje no es una hora (sigue el flujo normal);
+     * nunca asume "hoy".
+     */
+    private Optional<DispatchOutcome> applyBareTime(Business business, ConversationState state, String message) {
+        LocalDate knownDate = knownContextDate(state, business);
+        if (knownDate == null) {
+            return Optional.empty();
+        }
+        try {
+            Optional<Instant> resolved = businessDateTimeResolver.resolveBareTime(message, knownDate,
+                    business.getTimezone());
+            if (resolved.isEmpty()) {
+                return Optional.empty();
+            }
+            state.setPendingStartAt(resolved.get());
+            state.setPendingDate(null);
+            return Optional.of(advanceBookingFlow(business, state));
+        } catch (AmbiguousTimeException ambiguous) {
+            return Optional.of(DispatchOutcome.reply(ambiguous.getMessage()));
+        } catch (BusinessException invalid) {
+            return Optional.of(DispatchOutcome.reply(INVALID_TIME_REPLY));
+        }
     }
 
     /**
@@ -1033,19 +1105,23 @@ public class ConversationServiceImpl implements ConversationService {
                 ? state.getPendingDate()
                 : ZonedDateTime.now(ZoneId.of(business.getTimezone())).toLocalDate();
 
+        // Un solo día se pide completo (tope = máximo de arranques posibles en un día), así que nunca
+        // se corta en silencio. Sin fecha se recorren varios días con un tope menor: si se alcanza,
+        // el formateador avisa que puede haber más en vez de presentar la lista como completa.
+        int queryLimit = singleDayOnly ? MAX_AVAILABILITY_SLOTS_PER_DAY : MAX_AVAILABILITY_SLOTS_PER_EMPLOYEE;
         Map<Employee, List<Instant>> slotsByEmployee = new LinkedHashMap<>();
         for (Employee employee : candidates) {
             List<Instant> slots = singleDayOnly
                     ? appointmentService.findAvailableSlots(business.getId(), employee.getId(),
-                            state.getPendingServiceId(), startDate, MAX_AVAILABILITY_SLOTS_PER_EMPLOYEE)
+                            state.getPendingServiceId(), startDate, queryLimit)
                     : collectUpcomingSlots(business, employee, state.getPendingServiceId(), startDate);
             slotsByEmployee.put(employee, slots);
         }
 
         String reply = candidates.size() <= 1
                 ? replyFormatter.formatAvailabilityList(business, service.get(),
-                        slotsByEmployee.values().stream().findFirst().orElse(List.of()))
-                : replyFormatter.formatEmployeeAvailability(business, service.get(), slotsByEmployee);
+                        slotsByEmployee.values().stream().findFirst().orElse(List.of()), queryLimit)
+                : replyFormatter.formatEmployeeAvailability(business, service.get(), slotsByEmployee, queryLimit);
 
         return finish(state, business, reply, ConversationIntent.CHECK_AVAILABILITY, parsed.confidence(), null);
     }

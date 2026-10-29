@@ -24,6 +24,7 @@ import java.time.temporal.ChronoField;
 import java.time.temporal.TemporalAdjusters;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -345,6 +346,50 @@ public class BusinessDateTimeResolver {
         int minute = matcher.group(2) != null ? Integer.parseInt(matcher.group(2)) : 0;
         int resolvedHour = resolveAmbiguousHour(hour, minute, expression, contextDate, businessZone);
         return LocalDateTime.of(contextDate, LocalTime.of(resolvedHour, minute)).atZone(businessZone).toInstant();
+    }
+
+    /**
+     * Mensaje compuesto únicamente por una hora ("18", "18hs", "18 hs", "18h", "18:00", "a las 18",
+     * "18 horas", "6 de la tarde"). Anclada de punta a punta: cualquier otro texto no matchea.
+     */
+    private static final Pattern BARE_TIME_MESSAGE = Pattern.compile(
+            "(?i)^\\s*(?:a\\s+las\\s+)?(\\d{1,2})(?::(\\d{2}))?\\s*(?:hs?\\.?|horas?)?"
+                    + "(?:\\s+(?:de|por)\\s+la\\s+(tarde|mañana|noche))?\\s*$");
+
+    /**
+     * Interpreta un mensaje que es solo una hora contra una fecha ya conocida de la conversación.
+     * Devuelve vacío si el mensaje no tiene ese formato (para que el flujo siga por otra vía); lanza
+     * {@link BusinessException} si tiene el formato pero la hora no existe (25, 18:75) y
+     * {@link AmbiguousTimeException} si es ambigua (1-8 sin marcador). Nunca asume la fecha de hoy:
+     * la fecha la aporta siempre quien llama.
+     */
+    public Optional<Instant> resolveBareTime(String rawMessage, LocalDate contextDate,
+                                                       String businessTimezone) {
+        if (rawMessage == null || contextDate == null) {
+            return Optional.empty();
+        }
+        Matcher matcher = BARE_TIME_MESSAGE.matcher(rawMessage);
+        if (!matcher.matches()) {
+            return Optional.empty();
+        }
+        ZoneId businessZone = validateZoneId(businessTimezone);
+        int hour = Integer.parseInt(matcher.group(1));
+        int minute = matcher.group(2) != null ? Integer.parseInt(matcher.group(2)) : 0;
+        if (hour > 23 || minute > 59) {
+            throw new BusinessException("La hora indicada no es válida: '" + rawMessage.trim() + "'");
+        }
+
+        String marker = matcher.group(3) != null ? matcher.group(3).toLowerCase(Locale.ROOT) : null;
+        int resolvedHour;
+        if (marker == null) {
+            resolvedHour = resolveAmbiguousHour(hour, minute, rawMessage, contextDate, businessZone);
+        } else if (!marker.equals("mañana") && hour >= 1 && hour <= 11) {
+            resolvedHour = hour + 12; // "6 de la tarde" / "9 de la noche"
+        } else {
+            resolvedHour = hour;
+        }
+        return Optional.of(LocalDateTime.of(contextDate, LocalTime.of(resolvedHour, minute))
+                .atZone(businessZone).toInstant());
     }
 
     private DayOfWeek resolveDayOfWeek(String dayName) {
