@@ -5,8 +5,10 @@ import com.victor.appointmentmanager.api.modules.users.enums.UserRole;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Optional;
 
@@ -29,5 +31,24 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
     @Query("SELECT COUNT(u) FROM User u WHERE u.business.id = :businessId AND u.role = :role AND u.active = true")
     long countActiveByBusinessIdAndRole(@Param("businessId") Long businessId, @Param("role") UserRole role);
+
+    /**
+     * Establece atómicamente la sesión vigente de un usuario activo (el último login gana). Es un UPDATE
+     * en una sola sentencia: el bloqueo de fila de PostgreSQL serializa logins concurrentes, por lo que
+     * solo el último en confirmar deja su sid almacenado. Devuelve 0 si el usuario no existe o está inactivo.
+     */
+    @Transactional
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("UPDATE User u SET u.currentSessionId = :sessionId WHERE u.id = :id AND u.active = true")
+    int startSession(@Param("id") Long id, @Param("sessionId") String sessionId);
+
+    /**
+     * Cierra la sesión solo si sigue siendo la indicada: un logout tardío de una sesión antigua no
+     * afecta a una sesión más nueva.
+     */
+    @Transactional
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("UPDATE User u SET u.currentSessionId = null WHERE u.id = :id AND u.currentSessionId = :sessionId")
+    int endSession(@Param("id") Long id, @Param("sessionId") String sessionId);
 
 }

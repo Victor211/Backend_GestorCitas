@@ -22,9 +22,15 @@ final class SecurityErrorResponseWriter {
 
     static void write(HttpServletResponse response, HttpServletRequest request, ObjectMapper objectMapper,
                        HttpStatus status, String message) throws IOException {
+        write(response, request, objectMapper, status, message, null);
+    }
+
+    static void write(HttpServletResponse response, HttpServletRequest request, ObjectMapper objectMapper,
+                       HttpStatus status, String message, String code) throws IOException {
         ApiError apiError = ApiError.builder()
                 .success(false)
                 .message(message)
+                .code(code)
                 .status(status.value())
                 .path(request.getRequestURI())
                 .build();

@@ -16,15 +16,22 @@ public class AuthenticatedUser implements UserDetails {
     private final UserRole role;
     private final Long businessId;
     private final boolean active;
+    private final String sessionId;
 
     public AuthenticatedUser(Long userId, String email, String password, UserRole role,
                               Long businessId, boolean active) {
+        this(userId, email, password, role, businessId, active, null);
+    }
+
+    public AuthenticatedUser(Long userId, String email, String password, UserRole role,
+                              Long businessId, boolean active, String sessionId) {
         this.userId = userId;
         this.email = email;
         this.password = password;
         this.role = role;
         this.businessId = businessId;
         this.active = active;
+        this.sessionId = sessionId;
     }
 
     public Long getUserId() {
@@ -37,6 +44,11 @@ public class AuthenticatedUser implements UserDetails {
 
     public Long getBusinessId() {
         return businessId;
+    }
+
+    /** sid de la sesión con la que se autenticó la request actual; null si no proviene de un JWT. */
+    public String getSessionId() {
+        return sessionId;
     }
 
     @Override

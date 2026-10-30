@@ -17,6 +17,9 @@ import java.io.IOException;
 @RequiredArgsConstructor
 public class AppAuthenticationEntryPoint implements AuthenticationEntryPoint {
 
+    /** Atributo de request en el que JwtAuthenticationFilter deja la causa del rechazo (AuthErrorCode). */
+    static final String AUTH_ERROR_CODE_ATTRIBUTE = AppAuthenticationEntryPoint.class.getName() + ".AUTH_ERROR_CODE";
+
     private final ObjectMapper objectMapper;
 
     @Override
@@ -27,8 +30,10 @@ public class AppAuthenticationEntryPoint implements AuthenticationEntryPoint {
         // No loggea token ni secretos. Remover una vez confirmada la causa en producción.
         log.debug("AuthenticationEntryPoint 401: method={} path={} reason={}",
                 request.getMethod(), request.getRequestURI(), authException.getClass().getSimpleName());
+        AuthErrorCode code = request.getAttribute(AUTH_ERROR_CODE_ATTRIBUTE) instanceof AuthErrorCode resolved
+                ? resolved : AuthErrorCode.UNAUTHENTICATED;
         SecurityErrorResponseWriter.write(response, request, objectMapper,
-                HttpStatus.UNAUTHORIZED, "No autenticado. El token es ausente, inválido o expiró.");
+                HttpStatus.UNAUTHORIZED, code.getMessage(), code.name());
     }
 
 }

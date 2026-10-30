@@ -13,4 +13,7 @@ public interface AuthService {
 
     CurrentUserResponse getCurrentUser();
 
+    /** Invalida la sesión con la que se autenticó la request actual (idempotente). */
+    void logout();
+
 }

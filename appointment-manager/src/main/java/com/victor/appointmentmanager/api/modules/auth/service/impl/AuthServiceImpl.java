@@ -30,6 +30,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.DateTimeException;
 import java.time.ZoneId;
+import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
@@ -70,16 +71,19 @@ public class AuthServiceImpl implements AuthService {
         user.setPassword(passwordEncoder.encode(request.getPassword()));
         user.setRole(UserRole.OWNER);
         user.setBusiness(savedBusiness);
+        // Sesión inicial: el registro inicia sesión automáticamente, con el mismo sid en BD y en el JWT.
+        String sessionId = newSessionId();
+        user.setCurrentSessionId(sessionId);
         User savedUser = userRepository.save(user);
 
         AuthenticatedUser principal = AppUserDetailsService.toAuthenticatedUser(savedUser);
-        String token = jwtService.generateToken(principal);
+        String token = jwtService.generateToken(principal, sessionId);
 
         return buildAuthResponse(token, savedUser, savedBusiness);
     }
 
     @Override
-    @Transactional(readOnly = true)
+    @Transactional
     public AuthResponse login(LoginRequest request) {
         String normalizedEmail = normalizeEmail(request.getEmail());
 
@@ -93,7 +97,14 @@ public class AuthServiceImpl implements AuthService {
             throw new AccessDeniedException("El negocio asociado a este usuario está inactivo");
         }
 
-        String token = jwtService.generateToken(principal);
+        // El UPDATE atómico es la fuente de verdad: si el usuario se desactivó entre la lectura y aquí,
+        // no se emite ningún token.
+        String sessionId = newSessionId();
+        if (userRepository.startSession(user.getId(), sessionId) == 0) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, INVALID_CREDENTIALS_MESSAGE);
+        }
+
+        String token = jwtService.generateToken(principal, sessionId);
         return buildAuthResponse(token, user, user.getBusiness());
     }
 
@@ -106,6 +117,20 @@ public class AuthServiceImpl implements AuthService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, INVALID_CREDENTIALS_MESSAGE));
 
         return toCurrentUserResponse(user, user.getBusiness());
+    }
+
+    @Override
+    @Transactional
+    public void logout() {
+        AuthenticatedUser principal = currentUserProvider.getCurrentUser();
+        // Condicional por sid: un logout tardío de una sesión antigua no cierra una sesión más nueva.
+        if (principal.getSessionId() != null) {
+            userRepository.endSession(principal.getUserId(), principal.getSessionId());
+        }
+    }
+
+    private String newSessionId() {
+        return UUID.randomUUID().toString();
     }
 
     private Authentication authenticate(String email, String rawPassword) {

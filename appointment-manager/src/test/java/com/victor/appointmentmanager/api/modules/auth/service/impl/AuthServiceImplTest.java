@@ -30,11 +30,13 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Optional;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -106,7 +108,7 @@ class AuthServiceImplTest {
         when(businessRepository.save(any(Business.class))).thenReturn(business);
         when(passwordEncoder.encode("supersecret123")).thenReturn("{bcrypt}hashed");
         when(userRepository.save(any(User.class))).thenReturn(user);
-        when(jwtService.generateToken(any(AuthenticatedUser.class))).thenReturn("jwt-token");
+        when(jwtService.generateToken(any(AuthenticatedUser.class), anyString())).thenReturn("jwt-token");
         when(jwtService.getExpirationMillis()).thenReturn(3600000L);
 
         AuthResponse response = authService.register(request);
@@ -149,7 +151,7 @@ class AuthServiceImplTest {
         when(businessRepository.save(any(Business.class))).thenReturn(business);
         when(passwordEncoder.encode("supersecret123")).thenReturn("{bcrypt}hashed");
         when(userRepository.save(any(User.class))).thenReturn(user);
-        when(jwtService.generateToken(any(AuthenticatedUser.class))).thenReturn("jwt-token");
+        when(jwtService.generateToken(any(AuthenticatedUser.class), anyString())).thenReturn("jwt-token");
         when(jwtService.getExpirationMillis()).thenReturn(3600000L);
 
         authService.register(request);
@@ -169,7 +171,7 @@ class AuthServiceImplTest {
         when(businessRepository.save(any(Business.class))).thenReturn(business);
         when(passwordEncoder.encode(anyString())).thenReturn("{bcrypt}hashed");
         when(userRepository.save(any(User.class))).thenReturn(user);
-        when(jwtService.generateToken(any(AuthenticatedUser.class))).thenReturn("jwt-token");
+        when(jwtService.generateToken(any(AuthenticatedUser.class), anyString())).thenReturn("jwt-token");
         when(jwtService.getExpirationMillis()).thenReturn(3600000L);
 
         authService.register(request);
@@ -190,7 +192,8 @@ class AuthServiceImplTest {
         Authentication authentication = new TestingAuthenticationToken(authenticatedUser, null);
         when(authenticationManager.authenticate(any())).thenReturn(authentication);
         when(userRepository.findByIdAndActiveTrue(7L)).thenReturn(Optional.of(user));
-        when(jwtService.generateToken(authenticatedUser)).thenReturn("jwt-token");
+        when(userRepository.startSession(eq(7L), anyString())).thenReturn(1);
+        when(jwtService.generateToken(eq(authenticatedUser), anyString())).thenReturn("jwt-token");
         when(jwtService.getExpirationMillis()).thenReturn(3600000L);
 
         AuthResponse response = authService.login(request);
@@ -258,12 +261,13 @@ class AuthServiceImplTest {
         Authentication authentication = new TestingAuthenticationToken(authenticatedUser, null);
         when(authenticationManager.authenticate(any())).thenReturn(authentication);
         when(userRepository.findByIdAndActiveTrue(7L)).thenReturn(Optional.of(user));
-        when(jwtService.generateToken(authenticatedUser)).thenReturn("jwt-token");
+        when(userRepository.startSession(eq(7L), anyString())).thenReturn(1);
+        when(jwtService.generateToken(eq(authenticatedUser), anyString())).thenReturn("jwt-token");
         when(jwtService.getExpirationMillis()).thenReturn(3600000L);
 
         authService.login(request);
 
-        verify(jwtService).generateToken(authenticatedUser);
+        verify(jwtService).generateToken(eq(authenticatedUser), anyString());
     }
 
     @Test
@@ -277,6 +281,75 @@ class AuthServiceImplTest {
         assertThat(response.getEmail()).isEqualTo("carlos@example.com");
         assertThat(response.getBusinessId()).isEqualTo(1L);
         assertThat(response.getBusinessName()).isEqualTo("Barbería Central");
+    }
+
+    @Test
+    void loginPersistsTheSameSessionIdThatIsEmbeddedInTheJwt() {
+        LoginRequest request = new LoginRequest();
+        request.setEmail("carlos@example.com");
+        request.setPassword("supersecret123");
+
+        Authentication authentication = new TestingAuthenticationToken(authenticatedUser, null);
+        when(authenticationManager.authenticate(any())).thenReturn(authentication);
+        when(userRepository.findByIdAndActiveTrue(7L)).thenReturn(Optional.of(user));
+        when(userRepository.startSession(eq(7L), anyString())).thenReturn(1);
+        when(jwtService.generateToken(eq(authenticatedUser), anyString())).thenReturn("jwt-token");
+        when(jwtService.getExpirationMillis()).thenReturn(3600000L);
+
+        authService.login(request);
+
+        ArgumentCaptor<String> persistedSid = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> tokenSid = ArgumentCaptor.forClass(String.class);
+        verify(userRepository).startSession(eq(7L), persistedSid.capture());
+        verify(jwtService).generateToken(eq(authenticatedUser), tokenSid.capture());
+        assertThat(persistedSid.getValue()).isEqualTo(tokenSid.getValue());
+        assertThat(UUID.fromString(persistedSid.getValue())).isNotNull();
+    }
+
+    @Test
+    void loginIssuesNoTokenWhenUserWasDeactivatedMeanwhile() {
+        LoginRequest request = new LoginRequest();
+        request.setEmail("carlos@example.com");
+        request.setPassword("supersecret123");
+
+        Authentication authentication = new TestingAuthenticationToken(authenticatedUser, null);
+        when(authenticationManager.authenticate(any())).thenReturn(authentication);
+        when(userRepository.findByIdAndActiveTrue(7L)).thenReturn(Optional.of(user));
+        when(userRepository.startSession(eq(7L), anyString())).thenReturn(0);
+
+        assertThatThrownBy(() -> authService.login(request))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("401");
+        verify(jwtService, never()).generateToken(any(), anyString());
+    }
+
+    @Test
+    void registerStoresTheSessionIdEmbeddedInTheJwt() {
+        when(userRepository.existsByEmailIgnoreCase("carlos@example.com")).thenReturn(false);
+        when(businessRepository.save(any(Business.class))).thenReturn(business);
+        when(passwordEncoder.encode(anyString())).thenReturn("{bcrypt}hashed");
+        when(userRepository.save(any(User.class))).thenReturn(user);
+        when(jwtService.generateToken(any(AuthenticatedUser.class), anyString())).thenReturn("jwt-token");
+        when(jwtService.getExpirationMillis()).thenReturn(3600000L);
+
+        authService.register(buildRegisterRequest());
+
+        ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
+        ArgumentCaptor<String> tokenSid = ArgumentCaptor.forClass(String.class);
+        verify(userRepository).save(userCaptor.capture());
+        verify(jwtService).generateToken(any(AuthenticatedUser.class), tokenSid.capture());
+        assertThat(userCaptor.getValue().getCurrentSessionId()).isEqualTo(tokenSid.getValue());
+    }
+
+    @Test
+    void logoutEndsOnlyTheSessionPresentedByTheCurrentToken() {
+        AuthenticatedUser withSession = new AuthenticatedUser(7L, "carlos@example.com", "{bcrypt}hashed",
+                UserRole.OWNER, 1L, true, "sid-actual");
+        when(currentUserProvider.getCurrentUser()).thenReturn(withSession);
+
+        authService.logout();
+
+        verify(userRepository).endSession(7L, "sid-actual");
     }
 
 }

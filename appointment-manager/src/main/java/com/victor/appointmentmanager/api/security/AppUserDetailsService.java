@@ -28,7 +28,8 @@ public class AppUserDetailsService implements UserDetailsService {
                 user.getPassword(),
                 user.getRole(),
                 user.getBusiness().getId(),
-                Boolean.TRUE.equals(user.getActive()));
+                Boolean.TRUE.equals(user.getActive()),
+                user.getCurrentSessionId());
     }
 
 }

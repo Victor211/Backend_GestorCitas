@@ -96,4 +96,23 @@ public class AuthController {
         return ResponseFactory.success(authService.getCurrentUser());
     }
 
+    @PostMapping("/logout")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Operation(summary = "Cerrar la sesión actual",
+            description = "Invalida el JWT presentado (limpia la sesión vigente del usuario). Solo afecta a la sesión "
+                    + "con la que se llamó: si ya fue reemplazada por un login más nuevo, esa sesión nueva no se toca.")
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "204", description = "Sesión cerrada"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "401", description = "No autenticado o sesión reemplazada (code SESSION_REPLACED)",
+                    content = @Content(schema = @Schema(implementation = ApiError.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "500", description = "Error interno del servidor",
+                    content = @Content(schema = @Schema(implementation = ApiError.class)))
+    })
+    public void logout() {
+        authService.logout();
+    }
+
 }

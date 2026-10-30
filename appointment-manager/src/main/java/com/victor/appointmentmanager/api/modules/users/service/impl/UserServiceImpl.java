@@ -106,6 +106,10 @@ public class UserServiceImpl implements UserService {
             }
         }
 
+        // Desactivar invalida la sesión de inmediato; reactivar exige un nuevo login (sin sesión vigente).
+        if (!active || !Boolean.TRUE.equals(target.getActive())) {
+            target.setCurrentSessionId(null);
+        }
         target.setActive(active);
         return userMapper.toDto(userRepository.save(target));
     }

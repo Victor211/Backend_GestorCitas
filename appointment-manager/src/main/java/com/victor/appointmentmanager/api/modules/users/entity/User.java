@@ -11,6 +11,7 @@ import jakarta.persistence.FetchType;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.DynamicUpdate;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -22,6 +23,9 @@ import lombok.Setter;
 @AllArgsConstructor
 @Entity
 @Table(name = "users")
+// Solo se escriben las columnas modificadas: una entidad cargada antes de un login concurrente nunca
+// debe sobrescribir current_session_id con un valor viejo al guardarse por otro motivo.
+@DynamicUpdate
 public class User extends AuditableEntity {
 
     @Column(nullable = false, length = 100)
@@ -43,5 +47,9 @@ public class User extends AuditableEntity {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "business_id", nullable = false)
     private Business business;
+
+    // Identificador de la única sesión vigente (claim "sid" del JWT). Nunca se expone en DTOs ni logs.
+    @Column(name = "current_session_id", length = 36)
+    private String currentSessionId;
 
 }

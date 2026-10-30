@@ -78,6 +78,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(PUBLIC_ENDPOINTS).permitAll()
                         .requestMatchers("/api/auth/me").authenticated()
+                        // Cualquier rol autenticado puede cerrar su propia sesión (no cae en el anyRequest OWNER).
+                        .requestMatchers(HttpMethod.POST, "/api/auth/logout").authenticated()
                         .requestMatchers("/api/users/**").hasRole("OWNER")
                         // La configuración del negocio (nombre, zona horaria) solo la modifica el OWNER.
                         .requestMatchers(HttpMethod.PUT, "/api/settings/business").hasRole("OWNER")
