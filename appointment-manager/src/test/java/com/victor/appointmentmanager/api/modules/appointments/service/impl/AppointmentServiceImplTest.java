@@ -31,6 +31,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -58,6 +59,7 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -142,6 +144,12 @@ class AppointmentServiceImplTest {
         schedule.setEndTime(LocalTime.of(12, 0));
 
         lenient().when(currentUserProvider.getCurrentBusinessId()).thenReturn(1L);
+        // GS-DELETE-003: por defecto los tres registros existen al tomar su FOR SHARE; las pruebas de
+        // bloqueo específicas sobreescriben este comportamiento. Las lecturas con filtro de activos
+        // siguen siendo las que cada test stubea, por lo que las reglas existentes no cambian.
+        lenient().when(customerRepository.findByIdAndBusinessIdForShare(2L, 1L)).thenReturn(Optional.of(customer));
+        lenient().when(employeeRepository.findByIdAndBusinessIdForShare(3L, 1L)).thenReturn(Optional.of(employee));
+        lenient().when(serviceRepository.findByIdAndBusinessIdForShare(4L, 1L)).thenReturn(Optional.of(service));
     }
 
     private CreateAppointmentRequest buildCreateRequest() {
@@ -182,6 +190,73 @@ class AppointmentServiceImplTest {
         assertThat(appointment.getService()).isEqualTo(service);
         assertThat(appointment.getStatus()).isEqualTo(AppointmentStatus.CONFIRMED);
         verify(appointmentRepository).save(appointment);
+    }
+
+    // ------------------------------------------------------------------
+    // GS-DELETE-003: bloqueo compartido de los registros referenciados
+    // ------------------------------------------------------------------
+
+    @Test
+    void locksCustomerThenEmployeeThenServiceBeforeReadingThemAndBeforeSaving() {
+        CreateAppointmentRequest request = buildCreateRequest();
+        Appointment appointment = new Appointment();
+        when(businessRepository.findByIdAndActiveTrue(1L)).thenReturn(Optional.of(business));
+        when(customerRepository.findByIdAndBusinessIdAndActiveTrue(2L, 1L)).thenReturn(Optional.of(customer));
+        when(employeeRepository.findByIdAndBusinessIdAndActiveTrue(3L, 1L)).thenReturn(Optional.of(employee));
+        when(serviceRepository.findByIdAndBusinessIdAndActiveTrue(4L, 1L)).thenReturn(Optional.of(service));
+        when(scheduleRepository.findByEmployeeIdAndDayOfWeekAndActiveTrueOrderByStartTimeAsc(3L, DayOfWeek.MONDAY))
+                .thenReturn(List.of(schedule));
+        when(appointmentMapper.toEntity(request)).thenReturn(appointment);
+        when(appointmentRepository.save(appointment)).thenReturn(appointment);
+        when(appointmentMapper.toDto(appointment)).thenReturn(new AppointmentResponse());
+
+        appointmentService.create(request);
+
+        InOrder order = inOrder(customerRepository, employeeRepository, serviceRepository, appointmentRepository);
+        order.verify(customerRepository).findByIdAndBusinessIdForShare(2L, 1L);
+        order.verify(employeeRepository).findByIdAndBusinessIdForShare(3L, 1L);
+        order.verify(serviceRepository).findByIdAndBusinessIdForShare(4L, 1L);
+        order.verify(customerRepository).findByIdAndBusinessIdAndActiveTrue(2L, 1L);
+        order.verify(employeeRepository).findByIdAndBusinessIdAndActiveTrue(3L, 1L);
+        order.verify(serviceRepository).findByIdAndBusinessIdAndActiveTrue(4L, 1L);
+        order.verify(appointmentRepository).save(appointment);
+    }
+
+    @Test
+    void customerDeletedBeforeLockIsReportedAsFunctionalNotFoundAndNothingElseIsTouched() {
+        when(businessRepository.findByIdAndActiveTrue(1L)).thenReturn(Optional.of(business));
+        when(customerRepository.findByIdAndBusinessIdForShare(2L, 1L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> appointmentService.create(buildCreateRequest()))
+                .isInstanceOf(CustomerNotFoundException.class);
+
+        verify(employeeRepository, never()).findByIdAndBusinessIdForShare(any(), any());
+        verify(appointmentRepository, never()).save(any());
+    }
+
+    @Test
+    void employeeDeletedBeforeLockIsReportedAsNotFoundWithoutLockingTheService() {
+        when(businessRepository.findByIdAndActiveTrue(1L)).thenReturn(Optional.of(business));
+        when(employeeRepository.findByIdAndBusinessIdForShare(3L, 1L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> appointmentService.create(buildCreateRequest()))
+                .isInstanceOf(ResourceNotFoundException.class)
+                .hasMessageContaining("Empleado");
+
+        verify(serviceRepository, never()).findByIdAndBusinessIdForShare(any(), any());
+        verify(appointmentRepository, never()).save(any());
+    }
+
+    @Test
+    void serviceDeletedBeforeLockIsReportedAsNotFound() {
+        when(businessRepository.findByIdAndActiveTrue(1L)).thenReturn(Optional.of(business));
+        when(serviceRepository.findByIdAndBusinessIdForShare(4L, 1L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> appointmentService.create(buildCreateRequest()))
+                .isInstanceOf(ResourceNotFoundException.class)
+                .hasMessageContaining("Servicio");
+
+        verify(appointmentRepository, never()).save(any());
     }
 
     @Test

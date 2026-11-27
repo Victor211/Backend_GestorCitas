@@ -45,6 +45,12 @@ public class SecurityConfig {
             "/api/settings/business"
     };
 
+    private static final String[] PERMANENT_DELETE_ENDPOINTS = {
+            "/api/services/*/permanent",
+            "/api/employees/*/permanent",
+            "/api/customers/*/permanent"
+    };
+
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
     private final AppAuthenticationEntryPoint authenticationEntryPoint;
     private final AppAccessDeniedHandler accessDeniedHandler;
@@ -80,9 +86,15 @@ public class SecurityConfig {
                         .requestMatchers("/api/auth/me").authenticated()
                         // Cualquier rol autenticado puede cerrar su propia sesión (no cae en el anyRequest OWNER).
                         .requestMatchers(HttpMethod.POST, "/api/auth/logout").authenticated()
+                        // Plataforma AVNEX: exclusivo de SUPER_ADMIN. No hay regla global que le dé acceso al
+                        // resto: las rutas operativas y anyRequest siguen sin incluirlo.
+                        .requestMatchers("/api/platform/**").hasRole("SUPER_ADMIN")
                         .requestMatchers("/api/users/**").hasRole("OWNER")
                         // La configuración del negocio (nombre, zona horaria) solo la modifica el OWNER.
                         .requestMatchers(HttpMethod.PUT, "/api/settings/business").hasRole("OWNER")
+                        // Eliminación definitiva: regla propia y previa a la de módulos operativos, para que siga
+                        // limitada a OWNER/ADMIN aunque algún día se abra acceso operativo a STAFF.
+                        .requestMatchers(HttpMethod.DELETE, PERMANENT_DELETE_ENDPOINTS).hasAnyRole("OWNER", "ADMIN")
                         .requestMatchers(OPERATIONAL_ENDPOINTS).hasAnyRole("OWNER", "ADMIN")
                         // Denegar por defecto: todo endpoint nuevo es solo OWNER hasta clasificarlo aquí.
                         .anyRequest().hasRole("OWNER"))

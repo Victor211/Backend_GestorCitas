@@ -2,6 +2,7 @@ package com.victor.appointmentmanager.api.modules.schedule.repository;
 
 import com.victor.appointmentmanager.api.modules.schedule.entity.Schedule;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -19,6 +20,11 @@ public interface ScheduleRepository extends JpaRepository<Schedule, Long> {
               AND s.active = true
             """)
     Optional<Schedule> findByIdAndBusinessIdAndActiveTrue(@Param("id") Long id, @Param("businessId") Long businessId);
+
+    /** Borra todos los horarios (activos e inactivos) de un único empleado. */
+    @Modifying(flushAutomatically = true)
+    @Query("DELETE FROM Schedule s WHERE s.employee.id = :employeeId")
+    int deleteAllByEmployeeId(@Param("employeeId") Long employeeId);
 
     List<Schedule> findByEmployeeIdAndActiveTrueOrderByDayOfWeekAscStartTimeAsc(Long employeeId);
 

@@ -1,6 +1,11 @@
 package com.victor.appointmentmanager.api.modules.customers.service.impl;
 
+import com.victor.appointmentmanager.api.common.audit.PermanentDeletionAuditLogger;
 import com.victor.appointmentmanager.api.common.exception.BusinessException;
+import com.victor.appointmentmanager.api.modules.ai.repository.ConversationStateRepository;
+import com.victor.appointmentmanager.api.modules.appointments.repository.AppointmentRepository;
+import com.victor.appointmentmanager.api.modules.conversations.repository.ConversationMessageRepository;
+import com.victor.appointmentmanager.api.modules.conversations.repository.ConversationRepository;
 import com.victor.appointmentmanager.api.modules.customers.dto.request.CreateCustomerRequest;
 import com.victor.appointmentmanager.api.modules.customers.dto.request.UpdateCustomerRequest;
 import com.victor.appointmentmanager.api.modules.customers.dto.response.CustomerResponse;
@@ -14,9 +19,12 @@ import com.victor.appointmentmanager.api.shared.repository.BusinessRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+
+import org.springframework.dao.DataIntegrityViolationException;
 
 import java.util.Optional;
 
@@ -24,6 +32,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -34,6 +44,21 @@ class CustomerServiceImplTest {
 
     @Mock
     private CustomerRepository customerRepository;
+
+    @Mock
+    private AppointmentRepository appointmentRepository;
+
+    @Mock
+    private ConversationRepository conversationRepository;
+
+    @Mock
+    private ConversationMessageRepository conversationMessageRepository;
+
+    @Mock
+    private ConversationStateRepository conversationStateRepository;
+
+    @Mock
+    private PermanentDeletionAuditLogger auditLogger;
 
     @Mock
     private BusinessRepository businessRepository;
@@ -65,6 +90,61 @@ class CustomerServiceImplTest {
         customer.setActive(true);
 
         lenient().when(currentUserProvider.getCurrentBusinessId()).thenReturn(1L);
+    }
+
+    @Test
+    void permanentlyDeletesCustomerAndUnlinksWhatsAppReferencesBeforeDeleting() {
+        customer.setActive(false); // también aplica a clientes inactivos
+        when(customerRepository.findByIdAndBusinessIdForUpdate(10L, 1L)).thenReturn(Optional.of(customer));
+        when(appointmentRepository.existsByBusinessIdAndCustomerId(1L, 10L)).thenReturn(false);
+
+        customerService.deletePermanently(10L);
+
+        InOrder order = inOrder(conversationMessageRepository, conversationRepository,
+                conversationStateRepository, customerRepository, auditLogger);
+        order.verify(conversationMessageRepository).clearCustomerReference(1L, 10L);
+        order.verify(conversationRepository).clearCustomerReference(1L, 10L);
+        order.verify(conversationStateRepository).deleteByBusinessIdAndCustomerId(1L, 10L);
+        order.verify(customerRepository).delete(customer);
+        order.verify(customerRepository).flush();
+        order.verify(auditLogger).recordAfterCommit("CUSTOMER", 10L, 1L);
+    }
+
+    @Test
+    void permanentDeleteRejectsCustomerWithAppointmentsAndTouchesNothing() {
+        when(customerRepository.findByIdAndBusinessIdForUpdate(10L, 1L)).thenReturn(Optional.of(customer));
+        when(appointmentRepository.existsByBusinessIdAndCustomerId(1L, 10L)).thenReturn(true);
+
+        assertThatThrownBy(() -> customerService.deletePermanently(10L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("No se puede eliminar definitivamente el cliente porque tiene citas asociadas.");
+
+        verify(conversationRepository, never()).clearCustomerReference(any(), any());
+        verify(conversationMessageRepository, never()).clearCustomerReference(any(), any());
+        verify(conversationStateRepository, never()).deleteByBusinessIdAndCustomerId(any(), any());
+        verify(customerRepository, never()).delete(any());
+    }
+
+    @Test
+    void permanentDeleteReturnsNotFoundForCustomerOfAnotherBusiness() {
+        when(customerRepository.findByIdAndBusinessIdForUpdate(10L, 1L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> customerService.deletePermanently(10L))
+                .isInstanceOf(CustomerNotFoundException.class);
+
+        verify(customerRepository, never()).delete(any());
+    }
+
+    @Test
+    void permanentDeleteTranslatesIntegrityViolationIntoBusinessException() {
+        when(customerRepository.findByIdAndBusinessIdForUpdate(10L, 1L)).thenReturn(Optional.of(customer));
+        doThrow(new DataIntegrityViolationException("fk_violation")).when(customerRepository).flush();
+
+        assertThatThrownBy(() -> customerService.deletePermanently(10L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageNotContaining("fk_violation");
+
+        verify(auditLogger, never()).recordAfterCommit(any(), any(), any());
     }
 
     @Test

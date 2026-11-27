@@ -155,6 +155,8 @@ public class ConversationMessageService {
                     .ifPresent(customer -> conversation.setCustomerId(customer.getId()));
         }
 
+        revalidateCustomerLinkUnderLock(businessId, conversation);
+
         if (conversation.getId() == null) {
             // SimpleJpaRepository.save() invoca EntityManager#persist() para una entidad nueva (no
             // merge): persist() asigna el id generado sobre esta misma instancia, no hace falta
@@ -163,6 +165,24 @@ public class ConversationMessageService {
         }
 
         return conversation;
+    }
+
+    /**
+     * Protocolo de sincronización con la eliminación definitiva de clientes (GS-DELETE-002): ninguna
+     * escritura de un {@code customer_id} no nulo (ni en la Conversation ni en los mensajes que lo copian)
+     * ocurre sin antes tomar FOR SHARE sobre la fila del Customer y comprobar que sigue existiendo. El
+     * bloqueo se mantiene hasta el commit de esta transacción, así que la eliminación (FOR UPDATE) espera a
+     * que este historial quede confirmado y después lo desvincula, o bien llega antes y aquí ya no hay
+     * cliente que vincular. Aplica también a un vínculo ya existente, porque el valor leído puede ser
+     * anterior a un borrado concurrente. Orden de bloqueos: Customer primero y fila de conversación
+     * después, igual que en la eliminación, por lo que no hay ciclos.
+     */
+    private void revalidateCustomerLinkUnderLock(Long businessId, Conversation conversation) {
+        Long customerId = conversation.getCustomerId();
+        if (customerId != null
+                && customerRepository.findByIdAndBusinessIdForShare(customerId, businessId).isEmpty()) {
+            conversation.setCustomerId(null);
+        }
     }
 
     private Conversation newConversation(Long businessId, String senderPhone) {

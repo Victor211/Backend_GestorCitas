@@ -18,6 +18,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -154,6 +155,33 @@ public class CustomerController {
     public ApiResponse<Void> delete(@PathVariable Long id) {
         customerService.delete(id);
         return ResponseFactory.success("Cliente eliminado exitosamente", null);
+    }
+
+    @DeleteMapping("/{id}/permanent")
+    @PreAuthorize("hasAnyRole('OWNER','ADMIN')")
+    @Operation(summary = "Eliminar definitivamente un cliente (irreversible)",
+            description = "Solo OWNER y ADMIN. Aplica a clientes activos o inactivos y se bloquea si tiene citas "
+                    + "de cualquier estado. Conserva las conversaciones y mensajes de WhatsApp, desvinculándolos "
+                    + "del cliente, y descarta el estado transitorio del bot de ese cliente.")
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "200", description = "Cliente eliminado definitivamente"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "401", description = "No autenticado",
+                    content = @Content(schema = @Schema(implementation = ApiError.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "403", description = "Rol sin permiso",
+                    content = @Content(schema = @Schema(implementation = ApiError.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "404", description = "Cliente inexistente o de otro negocio",
+                    content = @Content(schema = @Schema(implementation = ApiError.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "409", description = "Cliente con citas asociadas",
+                    content = @Content(schema = @Schema(implementation = ApiError.class)))
+    })
+    public ApiResponse<Void> deletePermanently(@PathVariable Long id) {
+        customerService.deletePermanently(id);
+        return ResponseFactory.success("Cliente eliminado definitivamente", null);
     }
 
 }

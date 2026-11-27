@@ -26,6 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -74,6 +75,90 @@ class ConversationMessageServiceTest {
             return conversation;
         });
         when(conversationMessageRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        // GS-DELETE-002: por defecto el cliente "existe" al revalidarlo bajo FOR SHARE; los tests de
+        // concurrencia específicos sobreescriben este comportamiento.
+        lenient().when(customerRepository.findByIdAndBusinessIdForShare(any(), any())).thenAnswer(invocation -> {
+            Customer found = new Customer();
+            found.setId(invocation.getArgument(0));
+            return Optional.of(found);
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // GS-DELETE-002: protocolo de bloqueo frente a la eliminación definitiva del cliente
+    // ------------------------------------------------------------------
+
+    @Test
+    void locksCustomerBeforeAnyConversationWriteWhenLinkingFoundCustomer() {
+        when(conversationRepository.findByBusinessIdAndSenderPhone(BUSINESS_ID, SENDER_PHONE))
+                .thenReturn(Optional.of(existingConversation(10L, BUSINESS_ID, SENDER_PHONE, null, 0)));
+        Customer customer = new Customer();
+        customer.setId(77L);
+        when(customerRepository.findByBusinessIdAndPhoneAndActiveTrue(BUSINESS_ID, SENDER_PHONE))
+                .thenReturn(Optional.of(customer));
+
+        service.recordInbound(BUSINESS_ID, SENDER_PHONE, "wamid.1", "Hola");
+
+        InOrder order = inOrder(customerRepository, conversationMessageRepository, conversationRepository);
+        order.verify(customerRepository).findByIdAndBusinessIdForShare(77L, BUSINESS_ID);
+        order.verify(conversationMessageRepository).save(any());
+        order.verify(conversationRepository).save(any());
+    }
+
+    @Test
+    void existingLinkIsAlsoRevalidatedUnderLockBeforeCopyingItIntoTheMessage() {
+        when(conversationRepository.findByBusinessIdAndSenderPhone(BUSINESS_ID, SENDER_PHONE))
+                .thenReturn(Optional.of(existingConversation(10L, BUSINESS_ID, SENDER_PHONE, 77L, 0)));
+
+        service.recordInbound(BUSINESS_ID, SENDER_PHONE, "wamid.1", "Hola");
+
+        verify(customerRepository).findByIdAndBusinessIdForShare(77L, BUSINESS_ID);
+        verify(conversationMessageRepository).save(messageCaptor.capture());
+        assertThat(messageCaptor.getValue().getCustomerId()).isEqualTo(77L);
+    }
+
+    @Test
+    void staleLinkToDeletedCustomerIsDroppedAndNeverWrittenToMessageOrConversation() {
+        Conversation existing = existingConversation(10L, BUSINESS_ID, SENDER_PHONE, 77L, 0);
+        when(conversationRepository.findByBusinessIdAndSenderPhone(BUSINESS_ID, SENDER_PHONE))
+                .thenReturn(Optional.of(existing));
+        when(customerRepository.findByIdAndBusinessIdForShare(77L, BUSINESS_ID)).thenReturn(Optional.empty());
+
+        service.recordInbound(BUSINESS_ID, SENDER_PHONE, "wamid.1", "Hola");
+
+        verify(conversationMessageRepository).save(messageCaptor.capture());
+        assertThat(messageCaptor.getValue().getCustomerId()).isNull();
+        assertThat(existing.getCustomerId()).isNull();
+    }
+
+    @Test
+    void customerFoundByPhoneButDeletedBeforeLockIsNotLinked() {
+        Conversation existing = existingConversation(10L, BUSINESS_ID, SENDER_PHONE, null, 0);
+        when(conversationRepository.findByBusinessIdAndSenderPhone(BUSINESS_ID, SENDER_PHONE))
+                .thenReturn(Optional.of(existing));
+        Customer customer = new Customer();
+        customer.setId(77L);
+        when(customerRepository.findByBusinessIdAndPhoneAndActiveTrue(BUSINESS_ID, SENDER_PHONE))
+                .thenReturn(Optional.of(customer));
+        when(customerRepository.findByIdAndBusinessIdForShare(77L, BUSINESS_ID)).thenReturn(Optional.empty());
+
+        service.recordOutbound(BUSINESS_ID, SENDER_PHONE, null, "Respuesta");
+
+        verify(conversationMessageRepository).save(messageCaptor.capture());
+        assertThat(messageCaptor.getValue().getCustomerId()).isNull();
+        assertThat(existing.getCustomerId()).isNull();
+    }
+
+    @Test
+    void doesNotTakeAnyCustomerLockWhenThereIsNoCustomerToLink() {
+        when(conversationRepository.findByBusinessIdAndSenderPhone(BUSINESS_ID, SENDER_PHONE))
+                .thenReturn(Optional.of(existingConversation(10L, BUSINESS_ID, SENDER_PHONE, null, 0)));
+        when(customerRepository.findByBusinessIdAndPhoneAndActiveTrue(BUSINESS_ID, SENDER_PHONE))
+                .thenReturn(Optional.empty());
+
+        service.recordInbound(BUSINESS_ID, SENDER_PHONE, "wamid.1", "Hola");
+
+        verify(customerRepository, never()).findByIdAndBusinessIdForShare(any(), any());
     }
 
     // ------------------------------------------------------------------

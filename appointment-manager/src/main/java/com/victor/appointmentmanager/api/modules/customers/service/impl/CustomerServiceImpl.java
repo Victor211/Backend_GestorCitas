@@ -2,6 +2,11 @@ package com.victor.appointmentmanager.api.modules.customers.service.impl;
 
 import com.victor.appointmentmanager.api.common.exception.BusinessException;
 import com.victor.appointmentmanager.api.common.exception.ResourceNotFoundException;
+import com.victor.appointmentmanager.api.common.audit.PermanentDeletionAuditLogger;
+import com.victor.appointmentmanager.api.modules.ai.repository.ConversationStateRepository;
+import com.victor.appointmentmanager.api.modules.appointments.repository.AppointmentRepository;
+import com.victor.appointmentmanager.api.modules.conversations.repository.ConversationMessageRepository;
+import com.victor.appointmentmanager.api.modules.conversations.repository.ConversationRepository;
 import com.victor.appointmentmanager.api.modules.customers.dto.request.CreateCustomerRequest;
 import com.victor.appointmentmanager.api.modules.customers.dto.request.UpdateCustomerRequest;
 import com.victor.appointmentmanager.api.modules.customers.dto.response.CustomerResponse;
@@ -14,6 +19,7 @@ import com.victor.appointmentmanager.api.security.CurrentUserProvider;
 import com.victor.appointmentmanager.api.shared.entity.Business;
 import com.victor.appointmentmanager.api.shared.repository.BusinessRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -24,6 +30,11 @@ import org.springframework.transaction.annotation.Transactional;
 public class CustomerServiceImpl implements CustomerService {
 
     private final CustomerRepository customerRepository;
+    private final AppointmentRepository appointmentRepository;
+    private final ConversationRepository conversationRepository;
+    private final ConversationMessageRepository conversationMessageRepository;
+    private final ConversationStateRepository conversationStateRepository;
+    private final PermanentDeletionAuditLogger auditLogger;
     private final BusinessRepository businessRepository;
     private final CustomerMapper customerMapper;
     private final CurrentUserProvider currentUserProvider;
@@ -90,6 +101,38 @@ public class CustomerServiceImpl implements CustomerService {
         Customer customer = findOwnedByIdOrThrow(id);
         customer.setActive(false);
         customerRepository.save(customer);
+    }
+
+    /**
+     * Eliminación física, para clientes activos o inactivos. Bloqueada si el cliente tiene citas de
+     * cualquier estado. El historial de WhatsApp se conserva: conversaciones y mensajes quedan con
+     * {@code customer_id = NULL} (columnas nullable) y el estado transitorio del bot del cliente se borra
+     * (se recrea solo en el próximo mensaje). Todo ocurre en la misma transacción y acotado al negocio y al
+     * cliente.
+     */
+    @Override
+    @Transactional
+    public void deletePermanently(Long id) {
+        Long businessId = currentUserProvider.getCurrentBusinessId();
+        Customer customer = customerRepository.findByIdAndBusinessIdForUpdate(id, businessId)
+                .orElseThrow(() -> new CustomerNotFoundException("Cliente no encontrado con id " + id));
+
+        if (appointmentRepository.existsByBusinessIdAndCustomerId(businessId, id)) {
+            throw new BusinessException(
+                    "No se puede eliminar definitivamente el cliente porque tiene citas asociadas.");
+        }
+
+        try {
+            conversationMessageRepository.clearCustomerReference(businessId, id);
+            conversationRepository.clearCustomerReference(businessId, id);
+            conversationStateRepository.deleteByBusinessIdAndCustomerId(businessId, id);
+            customerRepository.delete(customer);
+            customerRepository.flush();
+        } catch (DataIntegrityViolationException ex) {
+            throw new BusinessException("No se puede eliminar definitivamente el cliente porque fue vinculado a "
+                    + "otros registros mientras se procesaba la solicitud. Intente nuevamente.");
+        }
+        auditLogger.recordAfterCommit("CUSTOMER", id, businessId);
     }
 
     private Customer findOwnedByIdOrThrow(Long id) {

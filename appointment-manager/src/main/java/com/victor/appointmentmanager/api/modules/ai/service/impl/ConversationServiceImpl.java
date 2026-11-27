@@ -2,6 +2,7 @@ package com.victor.appointmentmanager.api.modules.ai.service.impl;
 
 import com.victor.appointmentmanager.api.common.exception.BusinessException;
 import com.victor.appointmentmanager.api.common.exception.ResourceNotFoundException;
+import com.victor.appointmentmanager.api.modules.customers.exception.CustomerNotFoundException;
 import com.victor.appointmentmanager.api.modules.ai.client.AiProvider;
 import com.victor.appointmentmanager.api.modules.ai.datetime.BusinessDateTimeResolver;
 import com.victor.appointmentmanager.api.modules.ai.dto.request.ConversationRequest;
@@ -586,6 +587,14 @@ public class ConversationServiceImpl implements ConversationService {
         AppointmentResponse response;
         try {
             response = appointmentService.create(business.getId(), createRequest);
+        } catch (CustomerNotFoundException ex) {
+            // El cliente se eliminó entre su identificación y la confirmación. No es un problema del horario:
+            // se conserva el borrador y se pide el nombre de nuevo, igual que cuando el cliente aún no existía.
+            log.info("El cliente dejó de existir al confirmar; se solicita identificarlo de nuevo. businessId={}",
+                    business.getId());
+            state.setCustomerId(null);
+            state.setStage(ConversationStage.AWAITING_CUSTOMER_NAME);
+            return DispatchOutcome.reply(ASK_NAME_BEFORE_BOOKING_REPLY);
         } catch (BusinessException | ResourceNotFoundException ex) {
             log.info("Revalidación al confirmar rechazó la reserva. businessId={}, exceptionType={}, "
                             + "exceptionMessage={}",

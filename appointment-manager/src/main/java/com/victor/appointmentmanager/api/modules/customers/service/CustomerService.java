@@ -20,4 +20,6 @@ public interface CustomerService {
 
     void delete(Long id);
 
+    void deletePermanently(Long id);
+
 }

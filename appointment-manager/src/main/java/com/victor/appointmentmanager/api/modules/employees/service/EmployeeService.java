@@ -1,5 +1,6 @@
 package com.victor.appointmentmanager.api.modules.employees.service;
 
+import com.victor.appointmentmanager.api.common.filter.ActiveFilter;
 import com.victor.appointmentmanager.api.modules.employees.dto.request.CreateEmployeeRequest;
 import com.victor.appointmentmanager.api.modules.employees.dto.request.UpdateEmployeeRequest;
 import com.victor.appointmentmanager.api.modules.employees.dto.response.EmployeeResponse;
@@ -14,8 +15,12 @@ public interface EmployeeService {
 
     EmployeeResponse findById(Long id);
 
-    Page<EmployeeResponse> findAll(String firstName, Pageable pageable);
+    Page<EmployeeResponse> findAll(String firstName, ActiveFilter filter, Pageable pageable);
 
     void delete(Long id);
+
+    EmployeeResponse activate(Long id);
+
+    void deletePermanently(Long id);
 
 }

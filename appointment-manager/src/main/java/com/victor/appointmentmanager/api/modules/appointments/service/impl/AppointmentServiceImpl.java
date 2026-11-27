@@ -94,6 +94,8 @@ public class AppointmentServiceImpl implements AppointmentService {
     public AppointmentResponse create(Long businessId, CreateAppointmentRequest request) {
         Business business = findActiveBusinessOrThrow(businessId);
 
+        lockReferencedRecordsForShare(businessId, request);
+
         Customer customer = findOwnedCustomerOrThrow(request.getCustomerId(), businessId);
         Employee employee = findOwnedEmployeeOrThrow(request.getEmployeeId(), businessId);
         Service service = findOwnedServiceOrThrow(request.getServiceId(), businessId);
@@ -400,6 +402,33 @@ public class AppointmentServiceImpl implements AppointmentService {
     private Business findActiveBusinessOrThrow(Long businessId) {
         return businessRepository.findByIdAndActiveTrue(businessId)
                 .orElseThrow(() -> new ResourceNotFoundException("Negocio no encontrado con id " + businessId));
+    }
+
+    /**
+     * Protocolo de sincronización con la eliminación definitiva (GS-DELETE-003): antes de leer y validar los
+     * registros que la cita va a referenciar, se toma FOR SHARE sobre cada uno y se mantiene hasta el commit.
+     * La eliminación definitiva toma FOR UPDATE sobre su propia fila, por lo que:
+     * <ul>
+     *   <li>si la cita gana, la eliminación espera, ve la cita ya confirmada y se rechaza con 409;</li>
+     *   <li>si la eliminación gana, aquí la fila ya no existe y se lanza la excepción funcional de "no
+     *       encontrado" en vez de fallar al insertar contra el FK.</li>
+     * </ul>
+     * Las lecturas con filtro de activos que siguen a este método ocurren con los bloqueos ya tomados, así
+     * que ven el estado vigente (activo/inactivo) y no uno anterior. Orden de adquisición fijo e idéntico para
+     * toda creación: Customer, luego Employee, luego Service. Una eliminación solo bloquea su propia fila (y
+     * filas hijas que ninguna creación bloquea), de modo que no puede cerrar un ciclo con este orden. No
+     * cambia ninguna regla de reserva: mismas excepciones y mismos mensajes que las lecturas posteriores.
+     */
+    private void lockReferencedRecordsForShare(Long businessId, CreateAppointmentRequest request) {
+        customerRepository.findByIdAndBusinessIdForShare(request.getCustomerId(), businessId)
+                .orElseThrow(() -> new CustomerNotFoundException(
+                        "Cliente no encontrado con id " + request.getCustomerId()));
+        employeeRepository.findByIdAndBusinessIdForShare(request.getEmployeeId(), businessId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Empleado no encontrado con id " + request.getEmployeeId()));
+        serviceRepository.findByIdAndBusinessIdForShare(request.getServiceId(), businessId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Servicio no encontrado con id " + request.getServiceId()));
     }
 
     private Customer findOwnedCustomerOrThrow(Long customerId, Long businessId) {

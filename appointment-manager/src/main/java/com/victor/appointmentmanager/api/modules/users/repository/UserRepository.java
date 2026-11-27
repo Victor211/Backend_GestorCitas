@@ -33,6 +33,32 @@ public interface UserRepository extends JpaRepository<User, Long> {
     long countActiveByBusinessIdAndRole(@Param("businessId") Long businessId, @Param("role") UserRole role);
 
     /**
+     * Usuarios de un rol en un conjunto de negocios, en una sola consulta (evita N+1). Solo proyecta campos no
+     * sensibles: nunca password ni currentSessionId. Uso exclusivo de la plataforma (cruza negocios a propósito).
+     */
+    @Query("SELECT u.business.id AS businessId, u.id AS id, u.firstName AS firstName, u.lastName AS lastName, "
+            + "u.email AS email, u.active AS active FROM User u "
+            + "WHERE u.business.id IN :businessIds AND u.role = :role ORDER BY u.firstName, u.lastName, u.id")
+    java.util.List<BusinessUserRow> findRowsByBusinessIdsAndRole(@Param("businessIds") java.util.Collection<Long> businessIds,
+                                                                 @Param("role") UserRole role);
+
+    interface BusinessUserRow {
+
+        Long getBusinessId();
+
+        Long getId();
+
+        String getFirstName();
+
+        String getLastName();
+
+        String getEmail();
+
+        Boolean getActive();
+
+    }
+
+    /**
      * Establece atómicamente la sesión vigente de un usuario activo (el último login gana). Es un UPDATE
      * en una sola sentencia: el bloqueo de fila de PostgreSQL serializa logins concurrentes, por lo que
      * solo el último en confirmar deja su sid almacenado. Devuelve 0 si el usuario no existe o está inactivo.

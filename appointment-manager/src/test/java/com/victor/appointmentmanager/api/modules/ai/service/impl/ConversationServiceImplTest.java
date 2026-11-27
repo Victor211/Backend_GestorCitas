@@ -174,7 +174,15 @@ class ConversationServiceImplTest {
             return customer;
         });
 
-        ConversationStateStore conversationStateStore = new ConversationStateStore(conversationStateRepository, 30L);
+        // GS-DELETE-002: ConversationStateStore#save revalida bajo FOR SHARE que el cliente vinculado siga
+        // existiendo; el doble de pruebas lo resuelve contra el mismo mapa que simula la tabla customers.
+        lenient().when(customerRepository.findByIdAndBusinessIdForShare(anyLong(), anyLong()))
+                .thenAnswer(inv -> customersByPhone.values().stream()
+                        .filter(customer -> inv.getArgument(0).equals(customer.getId()))
+                        .findFirst());
+
+        ConversationStateStore conversationStateStore =
+                new ConversationStateStore(conversationStateRepository, customerRepository, 30L);
         CustomerIdentityResolver customerIdentityResolver = new CustomerIdentityResolver(customerRepository);
         ConfirmationClassifier confirmationClassifier = new ConfirmationClassifier();
         GuaraniAmountFormatter guaraniAmountFormatter = new GuaraniAmountFormatter();
@@ -623,6 +631,28 @@ class ConversationServiceImplTest {
         assertThat(result.getAppointmentId()).isNull();
         assertThat(result.getReply().toLowerCase()).contains("disponible");
         verify(appointmentService).create(eq(1L), any());
+    }
+
+    @Test
+    void customerDeletedWhileConfirmingKeepsTheDraftAndAsksForTheNameAgain() {
+        String phone = "+595981333777";
+        Service corte = service(4L, "Corte", new BigDecimal("65000"));
+        Employee juan = employee(3L, "Juan", "Gómez", corte);
+        proposeCorteBooking(phone, corte, juan);
+        when(appointmentService.create(eq(1L), any())).thenThrow(
+                new com.victor.appointmentmanager.api.modules.customers.exception.CustomerNotFoundException("borrado"));
+
+        ConversationResponse result = conversationService.processChannelConversation(1L, phone, "Sí");
+
+        assertThat(result.getAppointmentId()).isNull();
+        assertThat(result.getReply().toLowerCase()).contains("nombre");
+        assertThat(result.getReply().toLowerCase()).doesNotContain("disponible");
+        ConversationState state = statesByKey.get(key(1L, phone));
+        assertThat(state.getStage()).isEqualTo(ConversationStage.AWAITING_CUSTOMER_NAME);
+        assertThat(state.getCustomerId()).isNull();
+        assertThat(state.hasPendingService()).isTrue();
+        assertThat(state.hasPendingEmployee()).isTrue();
+        assertThat(state.getPendingStartAt()).isNotNull();
     }
 
     @Test

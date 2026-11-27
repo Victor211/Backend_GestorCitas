@@ -2,6 +2,10 @@ package com.victor.appointmentmanager.api.modules.employees.service.impl;
 
 import com.victor.appointmentmanager.api.common.exception.BusinessException;
 import com.victor.appointmentmanager.api.common.exception.ResourceNotFoundException;
+import com.victor.appointmentmanager.api.common.audit.PermanentDeletionAuditLogger;
+import com.victor.appointmentmanager.api.common.filter.ActiveFilter;
+import com.victor.appointmentmanager.api.modules.schedule.repository.ScheduleRepository;
+import com.victor.appointmentmanager.api.modules.appointments.repository.AppointmentRepository;
 import com.victor.appointmentmanager.api.modules.employees.dto.request.CreateEmployeeRequest;
 import com.victor.appointmentmanager.api.modules.employees.dto.request.UpdateEmployeeRequest;
 import com.victor.appointmentmanager.api.modules.employees.dto.response.EmployeeResponse;
@@ -17,11 +21,17 @@ import com.victor.appointmentmanager.api.shared.repository.BusinessRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -29,6 +39,9 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -39,6 +52,15 @@ class EmployeeServiceImplTest {
 
     @Mock
     private EmployeeRepository employeeRepository;
+
+    @Mock
+    private AppointmentRepository appointmentRepository;
+
+    @Mock
+    private ScheduleRepository scheduleRepository;
+
+    @Mock
+    private PermanentDeletionAuditLogger auditLogger;
 
     @Mock
     private BusinessRepository businessRepository;
@@ -339,7 +361,9 @@ class EmployeeServiceImplTest {
 
     @Test
     void softDeletesEmployee() {
-        when(employeeRepository.findByIdAndBusinessIdAndActiveTrue(5L, 1L)).thenReturn(Optional.of(employee));
+        when(employeeRepository.findByIdAndBusinessId(5L, 1L)).thenReturn(Optional.of(employee));
+        when(appointmentRepository.existsByBusinessIdAndEmployeeIdAndStatusInAndEndAtGreaterThan(
+                eq(1L), eq(5L), any(), any(Instant.class))).thenReturn(false);
         when(employeeRepository.save(employee)).thenReturn(employee);
 
         employeeService.delete(5L);
@@ -350,12 +374,202 @@ class EmployeeServiceImplTest {
 
     @Test
     void throwsResourceNotFoundWhenDeletingEmployeeOfAnotherBusiness() {
-        when(employeeRepository.findByIdAndBusinessIdAndActiveTrue(5L, 1L)).thenReturn(Optional.empty());
+        when(employeeRepository.findByIdAndBusinessId(5L, 1L)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> employeeService.delete(5L))
                 .isInstanceOf(ResourceNotFoundException.class);
 
         verify(employeeRepository, never()).save(any());
+    }
+
+    @Test
+    void throwsBusinessExceptionWhenDeletingAlreadyInactiveEmployee() {
+        employee.setActive(false);
+        when(employeeRepository.findByIdAndBusinessId(5L, 1L)).thenReturn(Optional.of(employee));
+
+        assertThatThrownBy(() -> employeeService.delete(5L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("ya está inactivo");
+
+        verify(employeeRepository, never()).save(any());
+    }
+
+    @Test
+    void blocksDeactivationWhenEmployeeHasFuturePendingAppointments() {
+        when(employeeRepository.findByIdAndBusinessId(5L, 1L)).thenReturn(Optional.of(employee));
+        when(appointmentRepository.existsByBusinessIdAndEmployeeIdAndStatusInAndEndAtGreaterThan(
+                eq(1L), eq(5L), any(), any(Instant.class))).thenReturn(true);
+
+        assertThatThrownBy(() -> employeeService.delete(5L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("citas futuras");
+
+        assertThat(employee.getActive()).isTrue();
+        verify(employeeRepository, never()).save(any());
+    }
+
+    @Test
+    void activatesInactiveEmployeeKeepingActiveServices() {
+        employee.setActive(false);
+        employee.setServices(new java.util.HashSet<>(Set.of(serviceA)));
+        when(employeeRepository.findByIdAndBusinessId(5L, 1L)).thenReturn(Optional.of(employee));
+        when(employeeRepository.save(employee)).thenReturn(employee);
+        EmployeeResponse response = new EmployeeResponse();
+        response.setId(5L);
+        when(employeeMapper.toDto(employee)).thenReturn(response);
+
+        EmployeeResponse result = employeeService.activate(5L);
+
+        assertThat(employee.getActive()).isTrue();
+        assertThat(employee.getServices()).containsExactly(serviceA);
+        assertThat(result.getId()).isEqualTo(5L);
+    }
+
+    @Test
+    void activationDropsInactiveServicesFromTheAssignment() {
+        serviceB.setActive(false);
+        employee.setActive(false);
+        employee.setServices(new java.util.HashSet<>(Set.of(serviceA, serviceB)));
+        when(employeeRepository.findByIdAndBusinessId(5L, 1L)).thenReturn(Optional.of(employee));
+        when(employeeRepository.save(employee)).thenReturn(employee);
+        when(employeeMapper.toDto(employee)).thenReturn(new EmployeeResponse());
+
+        employeeService.activate(5L);
+
+        assertThat(employee.getServices()).containsExactly(serviceA);
+    }
+
+    @Test
+    void rejectsActivationWhenNoAssignedServiceIsActive() {
+        serviceA.setActive(false);
+        employee.setActive(false);
+        employee.setServices(new java.util.HashSet<>(Set.of(serviceA)));
+        when(employeeRepository.findByIdAndBusinessId(5L, 1L)).thenReturn(Optional.of(employee));
+
+        assertThatThrownBy(() -> employeeService.activate(5L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("servicios activos");
+
+        assertThat(employee.getActive()).isFalse();
+        verify(employeeRepository, never()).save(any());
+    }
+
+    @Test
+    void throwsBusinessExceptionWhenActivatingAlreadyActiveEmployee() {
+        when(employeeRepository.findByIdAndBusinessId(5L, 1L)).thenReturn(Optional.of(employee));
+
+        assertThatThrownBy(() -> employeeService.activate(5L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("ya está activo");
+
+        verify(employeeRepository, never()).save(any());
+    }
+
+    @Test
+    void throwsResourceNotFoundWhenActivatingEmployeeOfAnotherBusiness() {
+        when(employeeRepository.findByIdAndBusinessId(5L, 1L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> employeeService.activate(5L))
+                .isInstanceOf(ResourceNotFoundException.class);
+
+        verify(employeeRepository, never()).save(any());
+    }
+
+    @Test
+    void permanentlyDeletesInactiveEmployeeRemovingSchedulesFirstInTheSameTransaction() {
+        employee.setActive(false);
+        when(employeeRepository.findByIdAndBusinessIdForUpdate(5L, 1L)).thenReturn(Optional.of(employee));
+        when(appointmentRepository.existsByBusinessIdAndEmployeeId(1L, 5L)).thenReturn(false);
+
+        employeeService.deletePermanently(5L);
+
+        InOrder order = inOrder(scheduleRepository, employeeRepository, auditLogger);
+        order.verify(scheduleRepository).deleteAllByEmployeeId(5L);
+        order.verify(employeeRepository).delete(employee);
+        order.verify(employeeRepository).flush();
+        order.verify(auditLogger).recordAfterCommit("EMPLOYEE", 5L, 1L);
+        verify(serviceRepository, never()).delete(any());
+    }
+
+    @Test
+    void permanentDeleteRejectsActiveEmployee() {
+        when(employeeRepository.findByIdAndBusinessIdForUpdate(5L, 1L)).thenReturn(Optional.of(employee));
+
+        assertThatThrownBy(() -> employeeService.deletePermanently(5L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("Primero debe desactivar el empleado antes de eliminarlo definitivamente.");
+
+        verify(scheduleRepository, never()).deleteAllByEmployeeId(any());
+        verify(employeeRepository, never()).delete(any());
+    }
+
+    @Test
+    void permanentDeleteRejectsEmployeeWithAppointmentsAndKeepsSchedules() {
+        employee.setActive(false);
+        when(employeeRepository.findByIdAndBusinessIdForUpdate(5L, 1L)).thenReturn(Optional.of(employee));
+        when(appointmentRepository.existsByBusinessIdAndEmployeeId(1L, 5L)).thenReturn(true);
+
+        assertThatThrownBy(() -> employeeService.deletePermanently(5L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("No se puede eliminar definitivamente el empleado porque tiene citas asociadas.");
+
+        verify(scheduleRepository, never()).deleteAllByEmployeeId(any());
+        verify(employeeRepository, never()).delete(any());
+    }
+
+    @Test
+    void permanentDeleteReturnsNotFoundForEmployeeOfAnotherBusiness() {
+        when(employeeRepository.findByIdAndBusinessIdForUpdate(5L, 1L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> employeeService.deletePermanently(5L))
+                .isInstanceOf(ResourceNotFoundException.class);
+
+        verify(scheduleRepository, never()).deleteAllByEmployeeId(any());
+    }
+
+    @Test
+    void permanentDeleteTranslatesIntegrityViolationIntoBusinessException() {
+        employee.setActive(false);
+        when(employeeRepository.findByIdAndBusinessIdForUpdate(5L, 1L)).thenReturn(Optional.of(employee));
+        doThrow(new DataIntegrityViolationException("fk_violation")).when(employeeRepository).flush();
+
+        assertThatThrownBy(() -> employeeService.deletePermanently(5L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageNotContaining("fk_violation");
+
+        verify(auditLogger, never()).recordAfterCommit(any(), any(), any());
+    }
+
+    @Test
+    void listsOnlyActiveEmployeesForActiveFilter() {
+        Pageable pageable = PageRequest.of(0, 10);
+        when(employeeRepository.findByBusinessIdAndFirstNameContainingIgnoreCaseAndActiveTrue(1L, "", pageable))
+                .thenReturn(new PageImpl<>(List.of(employee)));
+        when(employeeMapper.toDto(employee)).thenReturn(new EmployeeResponse());
+
+        assertThat(employeeService.findAll(null, ActiveFilter.ACTIVE, pageable).getContent()).hasSize(1);
+
+        verify(employeeRepository, never()).findByBusinessIdAndFirstNameContainingIgnoreCase(any(), any(), any());
+    }
+
+    @Test
+    void listsOnlyInactiveEmployeesForInactiveFilter() {
+        Pageable pageable = PageRequest.of(0, 10);
+        when(employeeRepository.findByBusinessIdAndFirstNameContainingIgnoreCaseAndActiveFalse(1L, "ju", pageable))
+                .thenReturn(new PageImpl<>(List.of(employee)));
+        when(employeeMapper.toDto(employee)).thenReturn(new EmployeeResponse());
+
+        assertThat(employeeService.findAll("ju", ActiveFilter.INACTIVE, pageable).getContent()).hasSize(1);
+    }
+
+    @Test
+    void listsActiveAndInactiveEmployeesForAllFilter() {
+        Pageable pageable = PageRequest.of(0, 10);
+        when(employeeRepository.findByBusinessIdAndFirstNameContainingIgnoreCase(1L, "", pageable))
+                .thenReturn(new PageImpl<>(List.of(employee)));
+        when(employeeMapper.toDto(employee)).thenReturn(new EmployeeResponse());
+
+        assertThat(employeeService.findAll(null, ActiveFilter.ALL, pageable).getContent()).hasSize(1);
     }
 
     @Test

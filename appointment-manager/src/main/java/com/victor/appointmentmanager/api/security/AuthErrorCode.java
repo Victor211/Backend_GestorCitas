@@ -10,7 +10,8 @@ public enum AuthErrorCode {
     TOKEN_EXPIRED("La sesión expiró. Inicie sesión nuevamente."),
     TOKEN_INVALID("Token inválido. Inicie sesión nuevamente."),
     SESSION_REPLACED("La sesión fue cerrada o iniciada en otro dispositivo. Inicie sesión nuevamente."),
-    USER_DISABLED("El usuario está desactivado.");
+    USER_DISABLED("El usuario está desactivado."),
+    BUSINESS_DISABLED("El negocio asociado a este usuario está inactivo.");
 
     private final String message;
 

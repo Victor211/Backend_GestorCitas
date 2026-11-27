@@ -42,6 +42,23 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Long>,
     List<Appointment> findByBusinessIdAndCustomerIdAndStatusInAndStartAtGreaterThanEqualOrderByStartAtAsc(
             Long businessId, Long customerId, List<AppointmentStatus> statuses, Instant startAt, Pageable pageable);
 
+    /** Cualquier cita (sin filtrar por estado) que referencie al servicio; bloquea su eliminación definitiva. */
+    boolean existsByBusinessIdAndServiceId(Long businessId, Long serviceId);
+
+    /** Cualquier cita (sin filtrar por estado) del empleado; bloquea su eliminación definitiva. */
+    boolean existsByBusinessIdAndEmployeeId(Long businessId, Long employeeId);
+
+    /** Cualquier cita (sin filtrar por estado) del cliente; bloquea su eliminación definitiva. */
+    boolean existsByBusinessIdAndCustomerId(Long businessId, Long customerId);
+
+    /** Citas aún vigentes (no terminadas) de un servicio; se usa para bloquear su desactivación. */
+    boolean existsByBusinessIdAndServiceIdAndStatusInAndEndAtGreaterThan(
+            Long businessId, Long serviceId, List<AppointmentStatus> statuses, Instant endAt);
+
+    /** Citas aún vigentes (no terminadas) de un empleado; se usa para bloquear su desactivación. */
+    boolean existsByBusinessIdAndEmployeeIdAndStatusInAndEndAtGreaterThan(
+            Long businessId, Long employeeId, List<AppointmentStatus> statuses, Instant endAt);
+
     long countByBusinessIdAndStartAtGreaterThanEqualAndStartAtLessThanAndStatusIn(
             Long businessId, Instant startOfDay, Instant endOfDay, List<AppointmentStatus> statuses);
 

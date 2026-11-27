@@ -88,6 +88,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             return userRepository.existsById(userId) ? AuthErrorCode.USER_DISABLED : AuthErrorCode.TOKEN_INVALID;
         }
 
+        // Un negocio desactivado después del login invalida los tokens ya emitidos (no solo el login nuevo).
+        if (!Boolean.TRUE.equals(user.get().getBusiness().getActive())) {
+            return AuthErrorCode.BUSINESS_DISABLED;
+        }
+
         String currentSessionId = user.get().getCurrentSessionId();
         if (currentSessionId == null || !MessageDigest.isEqual(
                 currentSessionId.getBytes(StandardCharsets.UTF_8), tokenSessionId.getBytes(StandardCharsets.UTF_8))) {

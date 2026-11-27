@@ -3,6 +3,7 @@ package com.victor.appointmentmanager.api.modules.conversations.entity;
 import com.victor.appointmentmanager.api.common.entity.BaseEntity;
 import com.victor.appointmentmanager.api.modules.conversations.enums.ConversationMode;
 import com.victor.appointmentmanager.api.modules.conversations.enums.ConversationStatus;
+import org.hibernate.annotations.DynamicUpdate;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -37,6 +38,10 @@ import java.time.Instant;
 @Setter
 @NoArgsConstructor
 @Entity
+// Solo se actualizan las columnas modificadas: sin esto, marcar como leída, archivar o cambiar el modo
+// reescribiría customer_id con el valor leído al inicio y podría resucitar una referencia que la
+// eliminación definitiva del cliente acaba de desvincular.
+@DynamicUpdate
 @Table(name = "conversations",
         uniqueConstraints = @UniqueConstraint(name = "uk_conversations_business_sender",
                 columnNames = {"business_id", "sender_phone"}),

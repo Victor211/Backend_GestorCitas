@@ -3,6 +3,7 @@ package com.victor.appointmentmanager.api.modules.ai.service.impl;
 import com.victor.appointmentmanager.api.modules.ai.entity.ConversationState;
 import com.victor.appointmentmanager.api.modules.ai.enums.ConversationStage;
 import com.victor.appointmentmanager.api.modules.ai.repository.ConversationStateRepository;
+import com.victor.appointmentmanager.api.modules.customers.repository.CustomerRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -28,12 +29,15 @@ import java.time.Instant;
 public class ConversationStateStore {
 
     private final ConversationStateRepository repository;
+    private final CustomerRepository customerRepository;
     private final Duration conversationTimeout;
 
     public ConversationStateStore(
             ConversationStateRepository repository,
+            CustomerRepository customerRepository,
             @Value("${app.whatsapp.conversation-timeout-minutes:30}") long conversationTimeoutMinutes) {
         this.repository = repository;
+        this.customerRepository = customerRepository;
         this.conversationTimeout = Duration.ofMinutes(conversationTimeoutMinutes);
     }
 
@@ -66,8 +70,27 @@ public class ConversationStateStore {
         return state;
     }
 
+    /**
+     * Persiste el estado respetando el protocolo de la eliminación definitiva de clientes (GS-DELETE-002):
+     * si el estado trae un {@code customerId}, se toma FOR SHARE sobre ese Customer (se mantiene hasta el
+     * commit) y se comprueba que sigue existiendo. El estado se carga en una transacción y se guarda en
+     * otra, con una llamada a OpenAI en medio, así que el cliente pudo borrarse en ese intervalo; en ese
+     * caso se descarta el vínculo (el borrador se conserva y el bot retoma desde la identificación del
+     * cliente) y, si la fila del estado también fue borrada, se inserta una nueva en lugar de intentar
+     * actualizar una fila inexistente.
+     */
     @Transactional
     public void save(ConversationState state) {
+        Long customerId = state.getCustomerId();
+        if (customerId != null
+                && customerRepository.findByIdAndBusinessIdForShare(customerId, state.getBusinessId()).isEmpty()) {
+            log.info("Customer vinculado al estado ya no existe; se descarta la referencia. businessId={}",
+                    state.getBusinessId());
+            state.setCustomerId(null);
+            if (state.getId() != null && !repository.existsById(state.getId())) {
+                state.setId(null);
+            }
+        }
         repository.save(state);
     }
 
