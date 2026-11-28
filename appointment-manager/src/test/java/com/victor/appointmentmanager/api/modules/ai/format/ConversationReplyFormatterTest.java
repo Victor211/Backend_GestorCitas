@@ -246,8 +246,17 @@ class ConversationReplyFormatterTest {
         byEmployee.put(victor, slotsFrom(LocalTime.of(9, 0), 2));
         String multiple = formatter.formatEmployeeAvailability(business, corteBarba, byEmployee, 100);
 
-        assertThat(single).endsWith("También podés indicarme otra hora y verifico si está disponible.");
-        assertThat(multiple).endsWith("También podés indicarme otra hora y verifico si está disponible.");
+        assertThat(single).contains("También podés indicarme otra hora y verifico si está disponible.")
+                .containsPattern("Por ejemplo: \"el \\d{1,2} de \\p{L}+ a las 08:00 de la mañana\"$");
+        assertThat(multiple).contains("También podés indicarme otra hora y verifico si está disponible.")
+                .containsPattern("Por ejemplo: \"el \\d{1,2} de \\p{L}+ a las 08:00 de la mañana con Juan Gómez\"$");
+    }
+
+    @Test
+    void slotExamplePrefersAnHourThatNeedsNoMorningOrAfternoonClarification() {
+        String reply = formatter.formatAvailabilityList(business, corteBarba, slotsFrom(LocalTime.of(8, 0), 4), 100);
+
+        assertThat(reply).endsWith("a las 09:00\"");
     }
 
     @Test
@@ -294,7 +303,8 @@ class ConversationReplyFormatterTest {
 
         String expectedDetails = "Juan Gómez está disponible mañana a las 10:00 para Corte Barba por "
                 + new GuaraniAmountFormatter().format(corteBarba.getPrice()) + ". ¿Confirmás?";
-        assertThat(reply).isEqualTo(expectedDetails + "\n\nRespondé con Sí o No.");
+        assertThat(reply).isEqualTo(expectedDetails + "\n\nRespondé con Sí o No."
+                + "\n\nPor ejemplo: \"sí\" para reservar, \"no\" para cancelar o \"mejor a las 15:00\" para cambiar la hora.");
     }
 
     @Test

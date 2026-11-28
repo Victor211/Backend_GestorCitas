@@ -15,6 +15,7 @@ import com.victor.appointmentmanager.api.modules.ai.enums.PendingOperation;
 import com.victor.appointmentmanager.api.modules.ai.enums.PendingOperation;
 import com.victor.appointmentmanager.api.modules.ai.exception.AmbiguousTimeException;
 import com.victor.appointmentmanager.api.modules.ai.exception.MissingTimeException;
+import com.victor.appointmentmanager.api.modules.ai.exception.UnresolvedTimeException;
 import com.victor.appointmentmanager.api.modules.ai.format.ConversationReplyFormatter;
 import com.victor.appointmentmanager.api.modules.ai.format.GuaraniAmountFormatter;
 import com.victor.appointmentmanager.api.modules.ai.prompt.SystemPromptBuilder;
@@ -58,6 +59,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -82,12 +84,27 @@ public class ConversationServiceImpl implements ConversationService {
 
     private static final String NONE_MARKER = "NONE";
     private static final String REPLY_MARKER = "REPLY:";
-    private static final String DEFAULT_REPLY =
-            "Disculpá, no pude procesar tu mensaje en este momento. ¿Podés reformularlo?";
+    /** Ejemplos compartidos por varias preguntas (ver ConversationReplyFormatter#withExample). */
+    private static final String BOOKING_EXAMPLE = "\"quiero un turno mañana a las 15\"";
+    private static final String TIME_EXAMPLE = "\"15:00\" o \"10:30\"";
+    private static final String MENU_EXAMPLE = "\"menú\" para ver las opciones.";
+    private static final String NAME_EXAMPLE = "\"Ana Gómez\"";
 
-    private static final String ASK_NAME_BEFORE_BOOKING_REPLY = "Perfecto 👌 Antes de confirmar, ¿Cuál es tu nombre?";
-    private static final String ASK_DATE_REPLY = "¿Para cuándo te gustaría el turno?";
-    private static final String ASK_TIME_REPLY = "¿A qué hora te gustaría?";
+    private static final String DEFAULT_REPLY = ConversationReplyFormatter.withExample(
+            "Disculpá, no pude procesar tu mensaje en este momento. ¿Podés reformularlo?",
+            BOOKING_EXAMPLE + " o \"menú\"");
+
+    private static final String ASK_NAME_BEFORE_BOOKING_REPLY = ConversationReplyFormatter.withExample(
+            "Perfecto 👌 Antes de confirmar, ¿Cuál es tu nombre?", NAME_EXAMPLE);
+    private static final String ASK_NAME_AGAIN_REPLY = ConversationReplyFormatter.withExample(
+            "Todavía no reservé nada. ¿Me decís tu nombre? Si preferís no reservar, escribí \"cancelar\".",
+            NAME_EXAMPLE);
+    private static final String NOT_BOOKED_YET_PREFIX = "Todavía no reservé nada. ";
+    private static final String ASK_DATE_REPLY = ConversationReplyFormatter.withExample(
+            "¿Para cuándo te gustaría el turno?",
+            "\"mañana a las 15\", \"el viernes a las 10\" o solo el día, como \"el martes\"");
+    private static final String ASK_TIME_REPLY = ConversationReplyFormatter.withExample(
+            "¿A qué hora te gustaría?", TIME_EXAMPLE);
     private static final String SERVICE_NOT_FOUND_REPLY =
             "No encontré ese servicio en nuestro catálogo. ¿Podés confirmarme el nombre exacto?";
     /**
@@ -98,20 +115,25 @@ public class ConversationServiceImpl implements ConversationService {
      */
     private static final String EMPLOYEE_NOT_FOUND_REPLY =
             "No encontré a ese profesional en nuestro equipo. ¿Podés confirmarme el nombre?";
-    private static final String BOOKING_FAILED_REPLY =
-            "No pudimos completar la reserva en este momento. ¿Querés intentar con otro horario?";
-    private static final String SLOT_NO_LONGER_AVAILABLE_REPLY =
-            "Ese horario acaba de dejar de estar disponible. ¿Quieres elegir otra hora?";
-    private static final String BOOKING_CANCELLED_REPLY =
-            "Sin problema, cancelé la propuesta. ¿En qué más puedo ayudarte?";
+    // En estas respuestas el borrador ya se descartó: el ejemplo pide la reserva completa.
+    private static final String BOOKING_FAILED_REPLY = ConversationReplyFormatter.withExample(
+            "No pudimos completar la reserva en este momento. ¿Querés intentar con otro horario?",
+            BOOKING_EXAMPLE);
+    private static final String SLOT_NO_LONGER_AVAILABLE_REPLY = ConversationReplyFormatter.withExample(
+            "Ese horario acaba de dejar de estar disponible. ¿Quieres elegir otra hora?", BOOKING_EXAMPLE);
+    private static final String BOOKING_CANCELLED_REPLY = ConversationReplyFormatter.withExample(
+            "Sin problema, cancelé la propuesta. ¿En qué más puedo ayudarte?", MENU_EXAMPLE);
     private static final String ASK_OTHER_TIME_REPLY = "Sin problema. ¿Qué otro horario prefieres?";
     private static final String ASK_OTHER_EMPLOYEE_REPLY = "Sin problema. ¿Con qué otro profesional prefieres?";
-    private static final String STALE_DRAFT_REPLY =
-            "Se me perdieron los datos de la reserva. ¿Podés indicarme de nuevo el servicio y el horario?";
-    private static final String PROPOSAL_EXPIRED_REPLY =
-            "Esa propuesta ya venció. ¿Querés que revisemos de nuevo el horario?";
-    private static final String INVALID_TIME_REPLY = "Esa hora no es válida. ¿A qué hora te gustaría?";
-    private static final String ASK_OTHER_DATE_REPLY = "Sin problema. ¿Para qué día te gustaría?";
+    private static final String STALE_DRAFT_REPLY = ConversationReplyFormatter.withExample(
+            "Se me perdieron los datos de la reserva. ¿Podés indicarme de nuevo el servicio y el horario?",
+            BOOKING_EXAMPLE);
+    private static final String PROPOSAL_EXPIRED_REPLY = ConversationReplyFormatter.withExample(
+            "Esa propuesta ya venció. ¿Querés que revisemos de nuevo el horario?", BOOKING_EXAMPLE);
+    private static final String INVALID_TIME_REPLY = ConversationReplyFormatter.withExample(
+            "Esa hora no es válida. ¿A qué hora te gustaría?", TIME_EXAMPLE);
+    private static final String ASK_OTHER_DATE_REPLY = ConversationReplyFormatter.withExample(
+            "Sin problema. ¿Para qué día te gustaría?", "\"mañana\" o \"el viernes\"");
     /** El cliente pide expresamente cambiar de día (no solo de hora): no se conserva la fecha. */
     private static final Pattern EXPLICIT_DATE_CHANGE_REQUEST = Pattern.compile(
             "(?i)otr[oa]\\s+(?:d[ií]a|fecha)|cambiar\\s+(?:el\\s+|de\\s+)?d[ií]a");
@@ -137,15 +159,6 @@ public class ConversationServiceImpl implements ConversationService {
      * este tope.
      */
     private static final int MAX_AVAILABILITY_SLOTS_PER_DAY = 48;
-
-    /**
-     * Expresión de hora "pelada" (sin fecha), opcionalmente con un marcador de tarde/mañana/noche.
-     * Se usa para decidir si un START_AT de este turno debe combinarse con la fecha ya conocida de
-     * un turno anterior (ConversationState.pendingDate) en lugar de interpretarse como una fecha
-     * nueva completa.
-     */
-    private static final Pattern TIME_ONLY_EXPRESSION = Pattern.compile(
-            "(?i)^(?:(?:de|por|esta)\\s+(?:la\\s+)?(?:tarde|mañana|noche)\\s+)?a las\\s+\\d{1,2}(?::\\d{2})?$");
 
     /**
      * Referencias pronominales al último profesional mencionado en la conversación ("con él",
@@ -562,7 +575,8 @@ public class ConversationServiceImpl implements ConversationService {
                     DETERMINISTIC_CONFIDENCE, null);
         }
 
-        DispatchOutcome outcome = handleModificationDuringConfirmation(business, state, message);
+        DispatchOutcome outcome = handleModification(business, state, message,
+                () -> repeatProposal(business, state));
         return finishFromOutcome(state, business, outcome, ConversationIntent.BOOK_APPOINTMENT,
                 DETERMINISTIC_CONFIDENCE);
     }
@@ -632,13 +646,23 @@ public class ConversationServiceImpl implements ConversationService {
                     state.setPendingDate(null);
                     yield ASK_OTHER_DATE_REPLY;
                 }
+                String reply = state.getPendingStartAt() == null
+                        ? ConversationReplyFormatter.withExample(ASK_OTHER_TIME_REPLY, TIME_EXAMPLE)
+                        : ConversationReplyFormatter.withExample(ASK_OTHER_TIME_REPLY, "\"" + replyFormatter.exampleTime(
+                                state.getPendingStartAt().atZone(ZoneId.of(business.getTimezone()))) + "\"");
                 clearTimeKeepingDate(state, business);
-                yield ASK_OTHER_TIME_REPLY;
+                yield reply;
             }
             case NEGATIVE_EMPLOYEE -> {
+                Long rejectedId = state.getPendingEmployeeId();
                 state.setPendingEmployeeId(null);
                 state.setStage(ConversationStage.COLLECTING);
-                yield ASK_OTHER_EMPLOYEE_REPLY;
+                yield employeesForService(business.getId(), state.getPendingServiceId()).stream()
+                        .filter(employee -> !employee.getId().equals(rejectedId))
+                        .findFirst()
+                        .map(employee -> ConversationReplyFormatter.withExample(ASK_OTHER_EMPLOYEE_REPLY,
+                                "\"con " + replyFormatter.employeeDisplayName(employee) + "\""))
+                        .orElse(ASK_OTHER_EMPLOYEE_REPLY);
             }
             default -> {
                 state.clearBookingDraft();
@@ -647,8 +671,12 @@ public class ConversationServiceImpl implements ConversationService {
         };
     }
 
-    private DispatchOutcome handleModificationDuringConfirmation(Business business, ConversationState state,
-                                                                   String message) {
+    /**
+     * Mensaje que no es un sí ni un rechazo cuando ya hay una propuesta completa: se interpreta como un
+     * posible cambio. Si no trae ninguno, decide {@code whenNothingChanged}.
+     */
+    private DispatchOutcome handleModification(Business business, ConversationState state, String message,
+                                               Supplier<DispatchOutcome> whenNothingChanged) {
         Optional<DispatchOutcome> bareTime = applyBareTime(business, state, message);
         if (bareTime.isPresent()) {
             return bareTime.get();
@@ -659,25 +687,57 @@ public class ConversationServiceImpl implements ConversationService {
         boolean mentionedChange = parsed.serviceName() != null || parsed.employeeName() != null
                 || parsed.startAtText() != null;
         if (!mentionedChange) {
-            return DispatchOutcome.reply(parsed.reply());
+            return whenNothingChanged.get();
         }
 
         String mergeFailure = mergeParsedIntoDraft(state, business, parsed, message);
         if (mergeFailure != null) {
+            // El cliente pidió un cambio que no se pudo aplicar: la propuesta anterior deja de estar
+            // pendiente, para que un "sí" posterior no la reserve.
+            state.setStage(ConversationStage.COLLECTING);
+            if (parsed.startAtText() != null) {
+                clearTimeKeepingDate(state, business);
+            }
             return DispatchOutcome.reply(mergeFailure);
         }
 
         return advanceBookingFlow(business, state);
     }
 
+    /** Vuelve a presentar la propuesta (revalidando disponibilidad) aclarando que no se reservó. */
+    private DispatchOutcome repeatProposal(Business business, ConversationState state) {
+        DispatchOutcome outcome = advanceBookingFlow(business, state);
+        return state.getStage() == ConversationStage.AWAITING_CONFIRMATION
+                ? DispatchOutcome.reply(NOT_BOOKED_YET_PREFIX + outcome.replyOverride())
+                : outcome;
+    }
+
     // ---------------------------------------------------------------------------------------
-    // Etapa dedicada a resolver el nombre del cliente — la única en la que el mensaje completo
-    // se interpreta incondicionalmente como nombre. Solo se llega aquí tras una confirmación
-    // positiva con customerId nulo (ver respondToConfirmationStage), nunca antes.
+    // Etapa dedicada a resolver el nombre del cliente. Solo se llega aquí tras una confirmación
+    // positiva con customerId nulo (ver respondToConfirmationStage), nunca antes. El cliente
+    // todavía puede desistir o cambiar un dato: la cita solo se crea si el mensaje es un nombre.
     // ---------------------------------------------------------------------------------------
 
     private ConversationResponse respondToCustomerNameStage(Business business, String message, ConversationState state) {
-        Customer customer = customerIdentityResolver.createFromName(business, state.getCustomerPhone(), message);
+        ConfirmationSignal signal = confirmationClassifier.classify(message);
+        if (signal == ConfirmationSignal.POSITIVE) {
+            return finish(state, business, ASK_NAME_AGAIN_REPLY, ConversationIntent.BOOK_APPOINTMENT,
+                    DETERMINISTIC_CONFIDENCE, null);
+        }
+        if (signal != ConfirmationSignal.UNRECOGNIZED) {
+            return finish(state, business, handleNegative(signal, state, business, message),
+                    ConversationIntent.REJECT_APPOINTMENT, DETERMINISTIC_CONFIDENCE, null);
+        }
+
+        Optional<String> name = customerIdentityResolver.extractName(message);
+        if (name.isEmpty()) {
+            DispatchOutcome change = handleModification(business, state, message,
+                    () -> DispatchOutcome.reply(ASK_NAME_AGAIN_REPLY));
+            return finishFromOutcome(state, business, change, ConversationIntent.BOOK_APPOINTMENT,
+                    DETERMINISTIC_CONFIDENCE);
+        }
+
+        Customer customer = customerIdentityResolver.createFromName(business, state.getCustomerPhone(), name.get());
         state.setCustomerId(customer.getId());
 
         // El borrador (servicio/profesional/horario) sigue intacto desde la confirmación positiva
@@ -810,8 +870,11 @@ public class ConversationServiceImpl implements ConversationService {
         if (knownDate == null) {
             return Optional.empty();
         }
+        String text = businessDateTimeResolver.mentionsSameDay(message)
+                ? businessDateTimeResolver.stripTimeContext(message)
+                : message;
         try {
-            Optional<Instant> resolved = businessDateTimeResolver.resolveBareTime(message, knownDate,
+            Optional<Instant> resolved = businessDateTimeResolver.resolveBareTime(text, knownDate,
                     business.getTimezone());
             if (resolved.isEmpty()) {
                 return Optional.empty();
@@ -820,9 +883,19 @@ public class ConversationServiceImpl implements ConversationService {
             state.setPendingDate(null);
             return Optional.of(advanceBookingFlow(business, state));
         } catch (AmbiguousTimeException ambiguous) {
+            discardProposedTime(state, business);
             return Optional.of(DispatchOutcome.reply(ambiguous.getMessage()));
         } catch (BusinessException invalid) {
+            discardProposedTime(state, business);
             return Optional.of(DispatchOutcome.reply(INVALID_TIME_REPLY));
+        }
+    }
+
+    /** Si había un horario propuesto, lo anula (conservando la fecha) porque el cliente quiso cambiarlo. */
+    private void discardProposedTime(ConversationState state, Business business) {
+        if (state.getPendingStartAt() != null) {
+            clearTimeKeepingDate(state, business);
+            state.setStage(ConversationStage.COLLECTING);
         }
     }
 
@@ -897,7 +970,7 @@ public class ConversationServiceImpl implements ConversationService {
         if (parsed.serviceName() != null) {
             Optional<Service> service = findServiceByName(business.getId(), parsed.serviceName());
             if (service.isEmpty()) {
-                return SERVICE_NOT_FOUND_REPLY;
+                return serviceNotFoundReply(business.getId());
             }
             Long newServiceId = service.get().getId();
             boolean serviceActuallyChanged = !newServiceId.equals(state.getPendingServiceId());
@@ -915,7 +988,7 @@ public class ConversationServiceImpl implements ConversationService {
         if (parsed.employeeName() != null) {
             Optional<Employee> employee = findEmployeeByName(business.getId(), parsed.employeeName());
             if (employee.isEmpty()) {
-                return EMPLOYEE_NOT_FOUND_REPLY;
+                return employeeNotFoundReply(business.getId(), state.getPendingServiceId());
             }
             state.setPendingEmployeeId(employee.get().getId());
             rememberEmployee(state, employee.get());
@@ -931,6 +1004,25 @@ public class ConversationServiceImpl implements ConversationService {
         }
 
         return null;
+    }
+
+    private String serviceNotFoundReply(Long businessId) {
+        return activeServices(businessId).stream()
+                .findFirst()
+                .map(service -> ConversationReplyFormatter.withExample(SERVICE_NOT_FOUND_REPLY,
+                        "\"" + service.getName() + "\""))
+                .orElse(SERVICE_NOT_FOUND_REPLY);
+    }
+
+    private String employeeNotFoundReply(Long businessId, Long serviceId) {
+        List<Employee> candidates = serviceId != null
+                ? employeesForService(businessId, serviceId)
+                : activeEmployees(businessId);
+        return candidates.stream()
+                .findFirst()
+                .map(employee -> ConversationReplyFormatter.withExample(EMPLOYEE_NOT_FOUND_REPLY,
+                        "\"con " + replyFormatter.employeeDisplayName(employee) + "\""))
+                .orElse(EMPLOYEE_NOT_FOUND_REPLY);
     }
 
     /** Entero solo (opcionalmente con "." o ")" final), p. ej. "2", "2.", "2)". */
@@ -977,34 +1069,40 @@ public class ConversationServiceImpl implements ConversationService {
     private String resolveAndMergeStartAt(ConversationState state, Business business, String startAtText) {
         String trimmed = startAtText.trim();
         LocalDate knownDate = knownContextDate(state, business);
-        boolean canUseKnownDate = knownDate != null && TIME_ONLY_EXPRESSION.matcher(trimmed).matches();
-
-        if (canUseKnownDate) {
-            try {
-                Instant resolved = businessDateTimeResolver.resolveTimeOnly(trimmed, knownDate, business.getTimezone());
-                state.setPendingStartAt(resolved);
-                state.setPendingDate(null);
-                return null;
-            } catch (AmbiguousTimeException ambiguous) {
-                return ambiguous.getMessage();
-            } catch (BusinessException ignored) {
-                // No debería ocurrir dado el filtro de TIME_ONLY_EXPRESSION; se intenta la ruta
-                // completa (fecha + hora) por si el mensaje también redefinió la fecha.
-            }
-        }
+        String timeText = businessDateTimeResolver.stripTimeContext(trimmed);
+        boolean canUseKnownDate = knownDate != null && businessDateTimeResolver.isContextTime(timeText);
 
         try {
-            Instant resolved = businessDateTimeResolver.resolve(trimmed, business.getTimezone());
+            Instant resolved = canUseKnownDate
+                    ? businessDateTimeResolver.resolveInContext(timeText, knownDate, business.getTimezone())
+                    : businessDateTimeResolver.resolve(trimmed, business.getTimezone());
             state.setPendingStartAt(resolved);
             state.setPendingDate(null);
             return null;
+        } catch (UnresolvedTimeException unresolved) {
+            // Se conserva la fecha para que alcance con responder la hora.
+            state.setPendingDate(unresolved.getResolvedDate());
+            state.setPendingStartAt(null);
+            return unresolved.getMessage();
         } catch (MissingTimeException missingTime) {
+            if (state.getPendingStartAt() != null) {
+                // Solo cambió el día: se conserva la hora que el cliente ya había elegido.
+                state.setPendingStartAt(atSameTime(missingTime.getResolvedDate(), state.getPendingStartAt(), business));
+                state.setPendingDate(null);
+                return null;
+            }
             state.setPendingDate(missingTime.getResolvedDate());
             state.setPendingStartAt(null);
             return null;
         } catch (BusinessException ex) {
             return ex.getMessage() != null ? ex.getMessage() : BOOKING_FAILED_REPLY;
         }
+    }
+
+    /** El día indicado, a la misma hora local que {@code timeSource}. */
+    private Instant atSameTime(LocalDate date, Instant timeSource, Business business) {
+        ZoneId zone = ZoneId.of(business.getTimezone());
+        return date.atTime(timeSource.atZone(zone).toLocalTime()).atZone(zone).toInstant();
     }
 
     /**
@@ -1100,7 +1198,8 @@ public class ConversationServiceImpl implements ConversationService {
         Optional<Service> service = serviceRepository.findByIdAndBusinessIdAndActiveTrue(
                 state.getPendingServiceId(), business.getId());
         if (service.isEmpty()) {
-            return finish(state, business, SERVICE_NOT_FOUND_REPLY, ConversationIntent.CHECK_AVAILABILITY,
+            return finish(state, business, serviceNotFoundReply(business.getId()),
+                    ConversationIntent.CHECK_AVAILABILITY,
                     parsed.confidence(), null);
         }
 
@@ -1164,17 +1263,18 @@ public class ConversationServiceImpl implements ConversationService {
     private static final int MAX_APPOINTMENT_OPTIONS = 5;
     private static final String NO_UPCOMING_APPOINTMENT_REPLY =
             "No encontré ninguna reserva futura para modificar.";
-    private static final String OPERATION_DISCARDED_REPLY =
-            "Sin problema, no hice ningún cambio en tu reserva. ¿En qué más puedo ayudarte?";
+    private static final String OPERATION_DISCARDED_REPLY = ConversationReplyFormatter.withExample(
+            "Sin problema, no hice ningún cambio en tu reserva. ¿En qué más puedo ayudarte?", MENU_EXAMPLE);
     private static final String APPOINTMENT_NOT_MODIFIABLE_REPLY =
             "Esa reserva ya no se puede modificar. No hice ningún cambio.";
     private static final String OPERATION_FAILED_REPLY =
             "No pude completar el cambio en este momento. Probá de nuevo en unos minutos.";
     private static final String ASK_NEW_TIME_AGAIN_REPLY =
             "¿Para cuándo querés moverla? Decime día y hora, por ejemplo \"mañana a las 15\", o \"no\" para dejarla como está.";
-    private static final String ASK_NEW_HOUR_REPLY = "¿A qué hora te gustaría?";
-    private static final String RESCHEDULE_SLOT_TAKEN_REPLY =
-            "Ese horario acaba de dejar de estar disponible. ¿Qué otro horario preferís?";
+    private static final String ASK_NEW_HOUR_REPLY = ConversationReplyFormatter.withExample(
+            "¿A qué hora te gustaría?", TIME_EXAMPLE);
+    private static final String RESCHEDULE_SLOT_TAKEN_REPLY = ConversationReplyFormatter.withExample(
+            "Ese horario acaba de dejar de estar disponible. ¿Qué otro horario preferís?", "\"mañana a las 15\"");
 
     private ConversationIntent intentOf(PendingOperation operation) {
         return operation == PendingOperation.RESCHEDULE
@@ -1199,8 +1299,12 @@ public class ConversationServiceImpl implements ConversationService {
         state.setPendingOperation(operation);
         if (operation == PendingOperation.RESCHEDULE && startAtHint != null) {
             // Solo una pista: se valida recién cuando haya una cita propia identificada. Si no
-            // se pudo interpretar, más adelante se vuelve a preguntar.
-            applyOperationStart(state, business, startAtHint);
+            // se pudo interpretar, más adelante se vuelve a preguntar. Una hora sin fecha solo se
+            // puede aplicar si hay una única cita posible, de la que se toma el día.
+            List<AppointmentResponse> upcoming = appointmentService.findUpcomingForCustomer(
+                    business.getId(), customer.getId(), MAX_APPOINTMENT_OPTIONS);
+            applyOperationStart(state, business, startAtHint, startAtHint,
+                    upcoming.size() == 1 ? upcoming.get(0) : null);
         }
         return presentOwnAppointments(business, state, customer, null);
     }
@@ -1366,15 +1470,30 @@ public class ConversationServiceImpl implements ConversationService {
         return applyNewTimeFromMessage(business, message, state, customer);
     }
 
-    /** Interpreta con la IA SOLO el horario pedido (START_AT) y lo valida con las reglas reales. */
+    /**
+     * Horario pedido en el mensaje: si es solo una hora o "el mismo día" se toma tal cual, sin IA; en
+     * otro caso se extrae SOLO el START_AT con la IA. {@code null} si el mensaje no trae ninguno.
+     */
+    private String requestedStartText(Business business, ConversationState state, String message) {
+        String timeText = businessDateTimeResolver.stripTimeContext(message);
+        boolean direct = businessDateTimeResolver.isContextTime(timeText)
+                || (timeText.isEmpty() && businessDateTimeResolver.mentionsSameDay(message));
+        return direct ? message : askAi(business, state, message).startAtText();
+    }
+
     private ConversationResponse applyNewTimeFromMessage(Business business, String message,
                                                          ConversationState state, Customer customer) {
-        ParsedAiReply parsed = askAi(business, state, message);
-        if (parsed.startAtText() == null) {
+        String startText = requestedStartText(business, state, message);
+        if (startText == null) {
             return finish(state, business, ASK_NEW_TIME_AGAIN_REPLY, ConversationIntent.RESCHEDULE_APPOINTMENT,
                     DETERMINISTIC_CONFIDENCE, null);
         }
-        String error = applyOperationStart(state, business, parsed.startAtText());
+        Optional<AppointmentResponse> current = appointmentService.findModifiableForCustomer(
+                business.getId(), customer.getId(), state.getPendingOperationAppointmentId());
+        if (current.isEmpty()) {
+            return operationNotModifiable(business, state);
+        }
+        String error = applyOperationStart(state, business, startText, message, current.get());
         if (error != null) {
             return finish(state, business, error, ConversationIntent.RESCHEDULE_APPOINTMENT,
                     DETERMINISTIC_CONFIDENCE, null);
@@ -1384,12 +1503,7 @@ public class ConversationServiceImpl implements ConversationService {
             return finish(state, business, ASK_NEW_HOUR_REPLY, ConversationIntent.RESCHEDULE_APPOINTMENT,
                     DETERMINISTIC_CONFIDENCE, null);
         }
-        Optional<AppointmentResponse> appointment = appointmentService.findModifiableForCustomer(
-                business.getId(), customer.getId(), state.getPendingOperationAppointmentId());
-        if (appointment.isEmpty()) {
-            return operationNotModifiable(business, state);
-        }
-        return proposeReschedule(business, state, customer, appointment.get());
+        return proposeReschedule(business, state, customer, current.get());
     }
 
     /** Comprueba disponibilidad real del nuevo horario y, si está libre, pide confirmación. */
@@ -1404,10 +1518,11 @@ public class ConversationServiceImpl implements ConversationService {
             return operationNotModifiable(business, state);
         }
         if (!check.available()) {
-            state.setPendingOperationNewStartAt(null);
-            state.setPendingOperationNewDate(null);
-            state.setStage(ConversationStage.AWAITING_RESCHEDULE_TIME);
             AvailabilityReason reason = check.reason() != null ? check.reason() : AvailabilityReason.OVERLAPPING;
+            discardProposedNewTime(state, business);
+            if (reason == AvailabilityReason.IN_PAST) {
+                state.setPendingOperationNewDate(null);
+            }
             return finish(state, business, replyFormatter.rescheduleUnavailable(reason),
                     ConversationIntent.RESCHEDULE_APPOINTMENT, DETERMINISTIC_CONFIDENCE, null);
         }
@@ -1427,19 +1542,23 @@ public class ConversationServiceImpl implements ConversationService {
         }
         // Cualquier otra cosa ("sí, pero a las 17", "no, mejor el viernes") es una modificación o
         // una aclaración: la propuesta anterior NO se ejecuta. Se intenta leer el nuevo horario.
-        ParsedAiReply parsed = askAi(business, state, message);
-        if (parsed.startAtText() == null) {
-            Optional<AppointmentResponse> appointment = appointmentService.findModifiableForCustomer(
-                    business.getId(), customer.getId(), state.getPendingOperationAppointmentId());
-            if (appointment.isEmpty() || state.getPendingOperationNewStartAt() == null) {
+        String startText = requestedStartText(business, state, message);
+        Optional<AppointmentResponse> appointment = appointmentService.findModifiableForCustomer(
+                business.getId(), customer.getId(), state.getPendingOperationAppointmentId());
+        if (appointment.isEmpty()) {
+            return operationNotModifiable(business, state);
+        }
+        if (startText == null) {
+            if (state.getPendingOperationNewStartAt() == null) {
                 return operationNotModifiable(business, state);
             }
             return finish(state, business, "Todavía no cambié nada. " + replyFormatter.reschedulePrompt(
                             business, appointment.get(), state.getPendingOperationNewStartAt()),
                     ConversationIntent.RESCHEDULE_APPOINTMENT, DETERMINISTIC_CONFIDENCE, null);
         }
-        String error = applyOperationStart(state, business, parsed.startAtText());
+        String error = applyOperationStart(state, business, startText, message, appointment.get());
         if (error != null) {
+            discardProposedNewTime(state, business);
             return finish(state, business, error, ConversationIntent.RESCHEDULE_APPOINTMENT,
                     DETERMINISTIC_CONFIDENCE, null);
         }
@@ -1448,12 +1567,20 @@ public class ConversationServiceImpl implements ConversationService {
             return finish(state, business, ASK_NEW_HOUR_REPLY, ConversationIntent.RESCHEDULE_APPOINTMENT,
                     DETERMINISTIC_CONFIDENCE, null);
         }
-        Optional<AppointmentResponse> appointment = appointmentService.findModifiableForCustomer(
-                business.getId(), customer.getId(), state.getPendingOperationAppointmentId());
-        if (appointment.isEmpty()) {
-            return operationNotModifiable(business, state);
-        }
         return proposeReschedule(business, state, customer, appointment.get());
+    }
+
+    /**
+     * El cliente pidió otro horario y no se pudo aplicar: el propuesto deja de estar pendiente (se
+     * conserva la fecha), para que un "sí" posterior no lo ejecute.
+     */
+    private void discardProposedNewTime(ConversationState state, Business business) {
+        if (state.getPendingOperationNewStartAt() != null) {
+            state.setPendingOperationNewDate(state.getPendingOperationNewStartAt()
+                    .atZone(ZoneId.of(business.getTimezone())).toLocalDate());
+            state.setPendingOperationNewStartAt(null);
+        }
+        state.setStage(ConversationStage.AWAITING_RESCHEDULE_TIME);
     }
 
     private ConversationResponse executeReschedule(Business business, ConversationState state, Customer customer) {
@@ -1480,9 +1607,7 @@ public class ConversationServiceImpl implements ConversationService {
             // Revalidación dura: el horario dejó de estar libre entre la propuesta y el "sí".
             log.info("Revalidación al reprogramar rechazó el horario. businessId={}, exceptionMessage={}",
                     business.getId(), ex.getMessage());
-            state.setPendingOperationNewStartAt(null);
-            state.setPendingOperationNewDate(null);
-            state.setStage(ConversationStage.AWAITING_RESCHEDULE_TIME);
+            discardProposedNewTime(state, business);
             return finish(state, business, RESCHEDULE_SLOT_TAKEN_REPLY, ConversationIntent.RESCHEDULE_APPOINTMENT,
                     DETERMINISTIC_CONFIDENCE, null);
         } catch (RuntimeException ex) {
@@ -1496,32 +1621,59 @@ public class ConversationServiceImpl implements ConversationService {
      * Interpreta el texto de fecha/hora de la reprogramación sobre pending_operation_new_*, nunca
      * sobre el borrador de reserva. Devuelve un mensaje de error para el cliente, o {@code null} si
      * quedó resuelta una hora (newStartAt) o solo una fecha (newDate, falta la hora).
+     *
+     * <p>Una hora sin fecha cambia solo la hora: se combina con la fecha nueva ya indicada o, si no la
+     * hay, con el día de la cita que se está moviendo ({@code current}; {@code null} si todavía no se
+     * sabe cuál es, y en ese caso no se aplica nada). Nunca se asume "hoy".</p>
      */
-    private String applyOperationStart(ConversationState state, Business business, String startAtText) {
-        String trimmed = startAtText.trim();
+    private String applyOperationStart(ConversationState state, Business business, String startAtText,
+                                       String rawMessage, AppointmentResponse current) {
+        ZoneId zone = ZoneId.of(business.getTimezone());
+        boolean sameDay = businessDateTimeResolver.mentionsSameDay(rawMessage)
+                || businessDateTimeResolver.mentionsSameDay(startAtText);
         LocalDate knownDate = state.getPendingOperationNewDate();
-        if (knownDate == null && state.getPendingOperationNewStartAt() != null) {
-            knownDate = state.getPendingOperationNewStartAt().atZone(ZoneId.of(business.getTimezone())).toLocalDate();
+        if (knownDate == null && !sameDay && state.getPendingOperationNewStartAt() != null) {
+            knownDate = state.getPendingOperationNewStartAt().atZone(zone).toLocalDate();
+        }
+        if (knownDate == null && current != null) {
+            knownDate = current.getStartAt().atZone(zone).toLocalDate();
         }
 
-        if (knownDate != null && TIME_ONLY_EXPRESSION.matcher(trimmed).matches()) {
-            try {
-                state.setPendingOperationNewStartAt(
-                        businessDateTimeResolver.resolveTimeOnly(trimmed, knownDate, business.getTimezone()));
-                state.setPendingOperationNewDate(null);
-                return null;
-            } catch (AmbiguousTimeException ambiguous) {
-                return ambiguous.getMessage();
-            } catch (BusinessException ignored) {
-                // Se intenta la ruta completa (fecha + hora) abajo.
-            }
+        String text = businessDateTimeResolver.stripTimeContext(startAtText);
+        if (text.isEmpty() && sameDay) {
+            // "el mismo día", sin hora: queda la fecha y falta la hora.
+            state.setPendingOperationNewDate(knownDate);
+            state.setPendingOperationNewStartAt(null);
+            return null;
+        }
+        boolean timeOnly = businessDateTimeResolver.isContextTime(text);
+        if (timeOnly && knownDate == null) {
+            return null;
         }
 
         try {
-            state.setPendingOperationNewStartAt(businessDateTimeResolver.resolve(trimmed, business.getTimezone()));
+            Instant resolved = timeOnly
+                    ? businessDateTimeResolver.resolveInContext(text, knownDate, business.getTimezone())
+                    : businessDateTimeResolver.resolve(text, business.getTimezone());
+            state.setPendingOperationNewStartAt(resolved);
             state.setPendingOperationNewDate(null);
             return null;
+        } catch (UnresolvedTimeException unresolved) {
+            state.setPendingOperationNewDate(unresolved.getResolvedDate());
+            state.setPendingOperationNewStartAt(null);
+            return unresolved.getMessage();
         } catch (MissingTimeException missingTime) {
+            // "a la misma hora" conserva la de la cita; si ya había un horario propuesto y solo
+            // cambió el día, se conserva la hora propuesta.
+            Instant sameTimeAs = current != null && businessDateTimeResolver.mentionsSameTime(rawMessage)
+                    ? current.getStartAt()
+                    : state.getPendingOperationNewStartAt();
+            if (sameTimeAs != null) {
+                state.setPendingOperationNewStartAt(
+                        atSameTime(missingTime.getResolvedDate(), sameTimeAs, business));
+                state.setPendingOperationNewDate(null);
+                return null;
+            }
             state.setPendingOperationNewDate(missingTime.getResolvedDate());
             state.setPendingOperationNewStartAt(null);
             return null;
@@ -1563,7 +1715,7 @@ public class ConversationServiceImpl implements ConversationService {
     private ParsedAiReply askAi(Business business, ConversationState state, String message) {
         String systemPrompt = systemPromptBuilder.build(buildBusinessContext(business) + buildDraftContext(business, state));
         String rawAiReply = aiProvider.generateResponse(systemPrompt, message);
-        ParsedAiReply parsed = parseAiReply(rawAiReply);
+        ParsedAiReply parsed = withoutUnmentionedTime(parseAiReply(rawAiReply), message);
 
         log.info("Conversación IA recibida. businessId={}, intent={}, confidence={}",
                 business.getId(), parsed.intent(), parsed.confidence());
@@ -1573,6 +1725,28 @@ public class ConversationServiceImpl implements ConversationService {
                 state.getPendingEmployeeId(), state.getPendingDate(), state.getPendingStartAt());
 
         return parsed;
+    }
+
+    /**
+     * La hora la pone el cliente, nunca el modelo: si el mensaje no menciona ninguna, se descarta la
+     * que la IA haya agregado a START_AT (el flujo la preguntará). Si el mensaje es solo un día, se usa
+     * tal como lo escribió el cliente.
+     */
+    private ParsedAiReply withoutUnmentionedTime(ParsedAiReply parsed, String message) {
+        if (businessDateTimeResolver.mentionsTime(message)) {
+            return parsed;
+        }
+        String typed = businessDateTimeResolver.stripTimeContext(message);
+        String startAt;
+        if (businessDateTimeResolver.isDateOnly(typed)) {
+            startAt = typed;
+        } else if (parsed.startAtText() != null) {
+            startAt = valueOrNull(businessDateTimeResolver.removeTime(parsed.startAtText()));
+        } else {
+            return parsed;
+        }
+        return new ParsedAiReply(parsed.intent(), parsed.confidence(), parsed.serviceName(), parsed.employeeName(),
+                startAt, parsed.appointmentId(), parsed.reply());
     }
 
     private Optional<Service> findServiceByName(Long businessId, String serviceName) {

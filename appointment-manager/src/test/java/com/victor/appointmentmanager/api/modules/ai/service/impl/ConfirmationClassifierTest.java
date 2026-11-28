@@ -43,6 +43,28 @@ class ConfirmationClassifierTest {
         assertThat(classifier.classify("quiero Coloración")).isEqualTo(ConfirmationSignal.UNRECOGNIZED);
     }
 
+    /** Un sí o un no acompañados de algo más piden un cambio: nunca confirman ni descartan. */
+    @ParameterizedTest
+    @ValueSource(strings = {"sí, pero a las 17", "si se puede a las 17?", "ok pero mejor mañana",
+            "no, mejor a las 17", "no sé, qué horarios hay?", "no quiero a las 5", "sí o no", "quiero"})
+    void conditionalRepliesNeitherConfirmNorDiscard(String message) {
+        assertThat(classifier.classify(message)).isEqualTo(ConfirmationSignal.UNRECOGNIZED);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sí, perfecto", "Sí, confirmalo", "claro que sí", "si quiero", "dale, genial 👍",
+            "sí, muchas gracias"})
+    void recognizesNaturalAffirmations(String message) {
+        assertThat(classifier.classify(message)).isEqualTo(ConfirmationSignal.POSITIVE);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ya no quiero", "no gracias", "no, no quiero", "quiero cancelar", "olvídalo",
+            "dejemos así", "cancelar la reserva"})
+    void recognizesNaturalRejections(String message) {
+        assertThat(classifier.classify(message)).isEqualTo(ConfirmationSignal.NEGATIVE_FULL);
+    }
+
     @Test
     void blankMessageIsUnrecognized() {
         assertThat(classifier.classify("   ")).isEqualTo(ConfirmationSignal.UNRECOGNIZED);

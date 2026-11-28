@@ -23,20 +23,27 @@ public class ConfirmationClassifier {
     private static final List<String> NEGATIVE_EMPLOYEE_PHRASES = List.of("otro profesional", "otro empleado");
     private static final List<String> NEGATIVE_TIME_PHRASES =
             List.of("otra hora", "otro horario", "otro dia", "otra fecha");
-    private static final List<String> NEGATIVE_FULL_PHRASES = List.of("mejor no");
-    private static final Set<String> NEGATIVE_FULL_WORDS =
-            Set.of("no", "cancelar", "cambiemos", "olvidalo", "dejemos");
-
     private static final List<String> POSITIVE_PHRASES = List.of("esta bien", "de acuerdo");
     private static final Set<String> POSITIVE_WORDS = Set.of("si", "confirmo", "dale", "correcto", "ok");
 
+    /** Palabras que expresan por sí mismas que el cliente desiste de la reserva en curso. */
+    private static final Set<String> REJECTION_WORDS = Set.of(
+            "no", "nop", "nope", "cancelar", "cancela", "cancelalo", "cancelarlo", "cancelemos",
+            "olvidalo", "dejalo", "dejemos", "cambiemos");
+    /** Palabras que pueden acompañar a un rechazo sin pedir nada distinto ("ya no quiero, gracias"). */
+    private static final Set<String> REJECTION_FILLERS = Set.of(
+            "mejor", "gracias", "muchas", "ya", "quiero", "asi", "esta", "bien", "por", "favor", "porfa",
+            "lo", "la", "el", "eso", "turno", "reserva", "nada", "ahora", "todo");
+
+    /**
+     * Un sí o un rechazo solo se reconocen si el mensaje ENTERO lo es: "sí, pero a las 17" o
+     * "no, mejor a las 17" piden un cambio y se devuelven como {@link ConfirmationSignal#UNRECOGNIZED}.
+     */
     public ConfirmationSignal classify(String message) {
         String normalized = normalize(message);
         if (normalized.isEmpty()) {
             return ConfirmationSignal.UNRECOGNIZED;
         }
-
-        Set<String> tokens = Set.of(MULTI_SPACE.split(normalized));
 
         if (containsAny(normalized, NEGATIVE_EMPLOYEE_PHRASES)) {
             return ConfirmationSignal.NEGATIVE_EMPLOYEE;
@@ -44,28 +51,34 @@ public class ConfirmationClassifier {
         if (containsAny(normalized, NEGATIVE_TIME_PHRASES)) {
             return ConfirmationSignal.NEGATIVE_TIME;
         }
-        if (containsAny(normalized, NEGATIVE_FULL_PHRASES) || containsAnyToken(tokens, NEGATIVE_FULL_WORDS)) {
+        if (isFullRejection(message)) {
             return ConfirmationSignal.NEGATIVE_FULL;
         }
-        if (containsAny(normalized, POSITIVE_PHRASES) || containsAnyToken(tokens, POSITIVE_WORDS)) {
+        if (isSimpleAffirmation(message)) {
             return ConfirmationSignal.POSITIVE;
         }
         return ConfirmationSignal.UNRECOGNIZED;
     }
 
+    private boolean isFullRejection(String message) {
+        List<String> tokens = tokensOf(message);
+        return tokens.stream().anyMatch(REJECTION_WORDS::contains)
+                && tokens.stream().allMatch(token -> REJECTION_WORDS.contains(token)
+                        || REJECTION_FILLERS.contains(token));
+    }
+
     /** Palabras que, SOLAS, forman una afirmación simple ("sí", "dale, confirmo", "está bien"). */
     private static final Set<String> SIMPLE_AFFIRMATION_TOKENS = Set.of(
             "si", "sii", "dale", "ok", "okey", "okay", "confirmo", "confirmado", "correcto", "claro",
-            "perfecto", "de", "acuerdo", "esta", "bien", "por", "favor", "listo", "gracias");
+            "perfecto", "de", "acuerdo", "esta", "bien", "por", "favor", "porfa", "listo", "gracias", "muchas",
+            "genial", "bueno", "va", "que", "quiero", "confirmar", "confirmalo", "reservalo");
     private static final Set<String> SIMPLE_NEGATION_TOKENS = Set.of(
             "no", "nop", "nope", "mejor", "gracias", "olvidalo", "dejalo", "dejemos", "asi", "esta", "bien");
 
     /**
-     * {@code true} solo si el mensaje ENTERO es una afirmación simple. A diferencia de {@link
-     * #classify}, que detecta una palabra clave en cualquier parte del mensaje, acá cualquier
-     * palabra extra ("sí, pero a las 17", "confirmo aunque prefiero mañana") lo descarta: esos
-     * mensajes modifican o condicionan la propuesta y nunca deben ejecutarla. Se usa para
-     * cancelar/reprogramar citas existentes, donde una confirmación equivocada es irreversible.
+     * {@code true} solo si el mensaje ENTERO es una afirmación simple: cualquier palabra extra
+     * ("sí, pero a las 17", "confirmo aunque prefiero mañana") lo descarta, porque esos mensajes
+     * modifican o condicionan la propuesta y nunca deben ejecutarla.
      */
     public boolean isSimpleAffirmation(String message) {
         List<String> tokens = tokensOf(message);
@@ -93,10 +106,6 @@ public class ConfirmationClassifier {
 
     private boolean containsAny(String normalized, List<String> phrases) {
         return phrases.stream().anyMatch(normalized::contains);
-    }
-
-    private boolean containsAnyToken(Set<String> tokens, Set<String> words) {
-        return words.stream().anyMatch(tokens::contains);
     }
 
     private String normalize(String message) {

@@ -154,6 +154,104 @@ class BusinessDateTimeResolverTest {
                 .hasMessageContaining("16:00");
     }
 
+    /** Los ejemplos que el bot le muestra al cliente deben resolverse sin errores ni aclaraciones. */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "mañana a las 15", "el viernes a las 10", "mañana", "el viernes a las 14",
+            "el 29 de noviembre a las 10:00", "el 29 de noviembre a las 08:00 de la mañana"})
+    void suggestedDateExamplesAreUnderstood(String example) {
+        BusinessDateTimeResolver dateResolver = new BusinessDateTimeResolver();
+        try {
+            assertThat(dateResolver.resolve(example, "America/Asuncion")).isNotNull();
+        } catch (com.victor.appointmentmanager.api.modules.ai.exception.MissingTimeException dateOnly) {
+            assertThat(dateOnly.getResolvedDate()).isNotNull();
+        }
+    }
+
+    /** Reloj fijo: sábado 28/11/2026 a las 09:00 en Asunción. */
+    private final BusinessDateTimeResolver fixed = new BusinessDateTimeResolver(
+            Clock.fixed(Instant.parse("2026-11-28T12:00:00Z"), ZoneOffset.UTC));
+
+    private static Instant local(int day, int hour) {
+        return ZonedDateTime.of(LocalDate.of(2026, 11, day), LocalTime.of(hour, 0), ZoneId.of(ASUNCION)).toInstant();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+            "mañana a las 9 de la noche       | 29 | 21",
+            "mañana a las 10 de la noche      | 29 | 22",
+            "mañana a las 11 de la noche      | 29 | 23",
+            "mañana a las 10 de la mañana     | 29 | 10",
+            "mañana a las 12 de la tarde      | 29 | 12",
+            "mañana a las 21 de la noche      | 29 | 21",
+            "mañana a las 08:00               | 29 | 8",
+            "29 de noviembre a las 08:00      | 29 | 8",
+            "pasado mañana a las 10           | 30 | 10",
+            "pasado mañana a las 4 de la tarde| 30 | 16"})
+    void resolvesMarkersLeadingZeroAndTheDayAfterTomorrow(String expression, int day, int hour) {
+        assertThat(fixed.resolve(expression, ASUNCION)).isEqualTo(local(day, hour));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "mañana a las 25", "mañana a las 18:75", "mañana a las 12 de la noche",
+            "29 de noviembre a las 30"})
+    void rejectsImpossibleHoursKeepingTheDate(String expression) {
+        assertThatThrownBy(() -> fixed.resolve(expression, ASUNCION))
+                .isInstanceOfSatisfying(com.victor.appointmentmanager.api.modules.ai.exception.InvalidTimeException.class,
+                        invalid -> assertThat(invalid.getResolvedDate()).isEqualTo(LocalDate.of(2026, 11, 29)))
+                .hasMessageContaining("no es válida");
+    }
+
+    @Test
+    void anAmbiguousHourKeepsTheDate() {
+        assertThatThrownBy(() -> fixed.resolve("mañana a las 4", ASUNCION))
+                .isInstanceOfSatisfying(AmbiguousTimeException.class,
+                        ambiguous -> assertThat(ambiguous.getResolvedDate()).isEqualTo(LocalDate.of(2026, 11, 29)));
+    }
+
+    @Test
+    void bareMessagesApplyTheSameRules() {
+        LocalDate date = LocalDate.of(2026, 11, 29);
+
+        assertThat(fixed.resolveBareTime("08:00", date, ASUNCION)).contains(local(29, 8));
+        assertThat(fixed.resolveBareTime("10 de la noche", date, ASUNCION)).contains(local(29, 22));
+        assertThatThrownBy(() -> fixed.resolveBareTime("12 de la noche", date, ASUNCION))
+                .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void timeOnlyExpressionsAcceptMarkersBeforeOrAfterTheHour() {
+        assertThat(fixed.isTimeOnly("a las 10 de la noche")).isTrue();
+        assertThat(fixed.isTimeOnly("de tarde a las 4")).isTrue();
+        assertThat(fixed.isTimeOnly("a las 16:00 hs")).isTrue();
+        assertThat(fixed.isTimeOnly("mañana a las 10")).isFalse();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "a las 15", "15hs", "mañana 10:30", "tipo tres", "a las tres de la tarde", "cinco y media",
+            "al mediodía", "el 15 a las 3", "29/11 a las 10"})
+    void detectsThatAMessageMentionsAnHour(String message) {
+        assertThat(fixed.mentionsTime(message)).isTrue();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "Para el martes", "mañana", "mañana por la tarde", "el 15", "29 de noviembre", "29/11/2026",
+            "quiero una cita el viernes"})
+    void detectsThatAMessageMentionsNoHour(String message) {
+        assertThat(fixed.mentionsTime(message)).isFalse();
+    }
+
+    @Test
+    void removesOnlyTheTimeFromAnExpression() {
+        assertThat(fixed.removeTime("el martes a las 08:00")).isEqualTo("el martes");
+        assertThat(fixed.removeTime("mañana de la tarde a las 3")).isEqualTo("mañana");
+        assertThat(fixed.removeTime("1 de diciembre 08:00 hs")).isEqualTo("1 de diciembre");
+        assertThat(fixed.removeTime("a las 8")).isEmpty();
+    }
+
     @Test
     void afternoonMarkerResolvesAmbiguousHourAsPm() {
         ZoneId zone = ZoneId.of(ASUNCION);

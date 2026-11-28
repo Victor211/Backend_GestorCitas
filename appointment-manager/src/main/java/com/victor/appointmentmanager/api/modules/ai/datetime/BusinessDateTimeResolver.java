@@ -2,6 +2,7 @@ package com.victor.appointmentmanager.api.modules.ai.datetime;
 
 import com.victor.appointmentmanager.api.common.exception.BusinessException;
 import com.victor.appointmentmanager.api.modules.ai.exception.AmbiguousTimeException;
+import com.victor.appointmentmanager.api.modules.ai.exception.InvalidTimeException;
 import com.victor.appointmentmanager.api.modules.ai.exception.MissingTimeException;
 import org.springframework.stereotype.Component;
 
@@ -66,6 +67,7 @@ public class BusinessDateTimeResolver {
     private static final Pattern TIME_SUFFIX = Pattern.compile("(?i)a las\\s+(\\d{1,2})(?::(\\d{2}))?");
     private static final Pattern PM_MARKER = Pattern.compile("(?i)\\b(?:de|por|esta)\\s+(?:la\\s+)?(?:tarde|noche)\\b");
     private static final Pattern AM_MARKER = Pattern.compile("(?i)\\b(?:de|por)\\s+(?:la\\s+)?mañana\\b");
+    private static final Pattern NIGHT_MARKER = Pattern.compile("(?i)\\b(?:de|por|esta)\\s+(?:la\\s+)?noche\\b");
     /**
      * Rango de horas que se consideran genuinamente ambiguas sin contexto adicional. Se acota a
      * 1-8 (en vez de 1-11) a propósito: en el uso cotidiano de un negocio, "a las 9/10/11" casi
@@ -75,6 +77,7 @@ public class BusinessDateTimeResolver {
      */
     private static final int AMBIGUOUS_HOUR_MIN = 1;
     private static final int AMBIGUOUS_HOUR_MAX = 8;
+    private static final Pattern PAST_TOMORROW_PREFIX = Pattern.compile("(?i)^pasado\\s+mañana(?:\\s+|$)");
     private static final Pattern TOMORROW_PREFIX = Pattern.compile("(?i)^mañana(?:\\s+|$)");
     private static final Pattern TODAY_PREFIX = Pattern.compile("(?i)^hoy(?:\\s+|$)");
     private static final Pattern NEXT_WEEKDAY_PREFIX =
@@ -88,8 +91,10 @@ public class BusinessDateTimeResolver {
      * como el próximo jueves que llega, incluyendo hoy si hoy es jueves.
      */
     private static final Pattern BARE_WEEKDAY_PREFIX = Pattern.compile("(?i)^(?:el\\s+)?(\\p{L}+)(?:\\s+|$)");
+    /** "a las H[:mm]" sin fecha, con marcador de tarde/mañana/noche antes o después. */
     private static final Pattern BARE_TIME_EXPRESSION = Pattern.compile(
-            "(?i)^(?:(?:de|por|esta)\\s+(?:la\\s+)?(?:tarde|mañana|noche)\\s+)?a las\\s+\\d{1,2}(?::\\d{2})?$");
+            "(?i)^(?:(?:de|por|esta)\\s+(?:la\\s+)?(?:tarde|mañana|noche)\\s+)?a las\\s+\\d{1,2}(?::\\d{2})?"
+                    + "(?:\\s*(?:hs|horas))?(?:\\s+(?:de|por)\\s+(?:la\\s+)?(?:tarde|mañana|noche))?$");
 
     private static final Map<String, DayOfWeek> WEEKDAYS = Map.ofEntries(
             Map.entry("lunes", DayOfWeek.MONDAY),
@@ -135,6 +140,92 @@ public class BusinessDateTimeResolver {
         return localDateTime.atZone(businessZone).toInstant();
     }
 
+    /** {@code true} si la expresión trae solo una hora, que puede combinarse con una fecha ya conocida. */
+    public boolean isTimeOnly(String expression) {
+        return expression != null && BARE_TIME_EXPRESSION.matcher(expression.trim()).matches();
+    }
+
+    /** "ese mismo día", "el mismo día", "esa fecha": se refiere a una fecha ya conocida. */
+    private static final Pattern SAME_DAY_REFERENCE = Pattern.compile(
+            "(?iu)(?<!\\p{L})(?:(?:para|en)\\s+)?(?:(?:(?:ese|el|del)\\s+)?mismo\\s+d[ií]a|(?:de\\s+)?ese\\s+d[ií]a"
+                    + "|(?:(?:la|esa)\\s+)?misma\\s+fecha|esa\\s+fecha)(?!\\p{L})");
+    private static final Pattern SAME_TIME_REFERENCE = Pattern.compile("(?iu)misma\\s+hora|mismo\\s+horario");
+    private static final Pattern FILLER_LEAD_IN = Pattern.compile(
+            "(?iu)^(?:[\\s,.]*(?:para|mejor|pero|s[ií]|no|ok|dale|que\\s+sea)(?!\\p{L}))*[\\s,.]*");
+    private static final Pattern FILLER_TRAILER = Pattern.compile(
+            "(?iu)(?:[\\s,.!]+(?:por\\s+favor|porfa|gracias))?[\\s,.!]*$");
+
+    public boolean mentionsSameDay(String text) {
+        return text != null && SAME_DAY_REFERENCE.matcher(text).find();
+    }
+
+    public boolean mentionsSameTime(String text) {
+        return text != null && SAME_TIME_REFERENCE.matcher(text).find();
+    }
+
+    /**
+     * Quita la referencia a "el mismo día" y las muletillas de los extremos, de modo que "para ese
+     * mismo día a las 15 horas" quede en "a las 15 horas".
+     */
+    public String stripTimeContext(String text) {
+        if (text == null) {
+            return "";
+        }
+        String withoutSameDay = SAME_DAY_REFERENCE.matcher(text).replaceAll(" ").replaceAll("\\s+", " ").trim();
+        String withoutLeadIn = FILLER_LEAD_IN.matcher(withoutSameDay).replaceFirst("");
+        return FILLER_TRAILER.matcher(withoutLeadIn).replaceFirst("").trim();
+    }
+
+    /** {@code true} si el texto es solo una hora ("15", "15hs", "a las 15"), sin ninguna fecha. */
+    public boolean isContextTime(String text) {
+        return text != null && (BARE_TIME_MESSAGE.matcher(text).matches() || isTimeOnly(text));
+    }
+
+    /** Resuelve contra una fecha conocida un texto que cumple {@link #isContextTime(String)}. */
+    public Instant resolveInContext(String text, LocalDate contextDate, String businessTimezone) {
+        return resolveBareTime(text, contextDate, businessTimezone)
+                .orElseGet(() -> resolveTimeOnly(text, contextDate, businessTimezone));
+    }
+
+    /** Fechas escritas con números, que no indican ninguna hora ("29 de noviembre", "29/11", "el 15"). */
+    private static final Pattern NUMERIC_DATE = Pattern.compile(
+            "(?iu)\\d{1,2}\\s*de\\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre"
+                    + "|octubre|noviembre|diciembre)(?:\\s+(?:de|del)\\s+\\d{4})?"
+                    + "|\\d{1,2}\\s*[/\\-]\\s*\\d{1,2}(?:\\s*[/\\-]\\s*\\d{2,4})?"
+                    + "|(?<!\\p{L})(?:el|d[ií]a)\\s+\\d{1,2}(?!\\d|\\s*(?::|h|de\\s+la|y\\s+media))");
+    private static final String HOUR_WORD =
+            "(?:una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce)(?!\\p{L})";
+    /** Alguna referencia a una hora: un número que no sea de fecha, una hora en palabras o "mediodía". */
+    private static final Pattern TIME_MENTION = Pattern.compile(
+            "(?iu)\\d|(?<!\\p{L})(?:a\\s+la|las|tipo)\\s+" + HOUR_WORD
+                    + "|(?<!\\p{L})" + HOUR_WORD + "\\s+(?:y\\s+(?:media|cuarto)|de\\s+la\\s|en\\s+punto|hs|horas)"
+                    + "|medio\\s*d[ií]a|media\\s*noche|(?:primera|[uú]ltima)\\s+hora");
+    /** La parte horaria de una expresión de fecha y hora, con sus aclaraciones. */
+    private static final Pattern TIME_PORTION = Pattern.compile(
+            "(?iu)(?:\\s*(?:de|por|esta)\\s+(?:la\\s+)?(?:tarde|mañana|noche))?\\s*"
+                    + "(?:(?<!\\p{L})a\\s+las?\\s+\\d{1,2}(?::\\d{2})?(?:\\s*(?:hs|horas))?"
+                    + "|(?<!\\d)\\d{1,2}(?::\\d{2}(?:\\s*(?:hs|horas))?|\\s*(?:hs|horas)))"
+                    + "(?:\\s+(?:de|por)\\s+(?:la\\s+)?(?:tarde|mañana|noche))?");
+    private static final Pattern DATE_ONLY_MESSAGE = Pattern.compile(
+            "(?iu)^(?:el\\s+)?(?:hoy|mañana|pasado\\s+mañana"
+                    + "|(?:(?:pr[oó]ximo|este)\\s+)?(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)"
+                    + "|\\d{1,2}\\s*(?:de\\s+\\p{L}+(?:\\s+de\\s+\\d{4})?|[/\\-]\\d{1,2}(?:[/\\-]\\d{4})?))$");
+
+    /** {@code true} si el mensaje del cliente hace referencia a alguna hora. */
+    public boolean mentionsTime(String message) {
+        return message != null && TIME_MENTION.matcher(NUMERIC_DATE.matcher(message).replaceAll(" ")).find();
+    }
+
+    /** Quita la hora de una expresión, dejando solo la fecha (puede quedar vacía). */
+    public String removeTime(String expression) {
+        return expression == null ? "" : TIME_PORTION.matcher(expression).replaceAll("").trim();
+    }
+
+    /** {@code true} si el texto es únicamente un día ("el martes", "mañana", "29/11"). */
+    public boolean isDateOnly(String text) {
+        return text != null && DATE_ONLY_MESSAGE.matcher(text).matches();
+    }
+
     private ZoneId validateZoneId(String businessTimezone) {
         try {
             return ZoneId.of(businessTimezone);
@@ -172,11 +263,14 @@ public class BusinessDateTimeResolver {
 
         try {
             LocalDateTime literal = LocalDateTime.parse(expression, ABSOLUTE_DATE_TIME_FORMATTER);
+            Matcher time = TIME_SUFFIX.matcher(expression);
+            String hourText = time.find() ? time.group(1) : String.valueOf(literal.getHour());
             int resolvedHour = resolveAmbiguousHour(
-                    literal.getHour(), literal.getMinute(), expression, literal.toLocalDate(), businessZone);
+                    hourText, literal.getMinute(), expression, literal.toLocalDate(), businessZone);
             return LocalDateTime.of(literal.toLocalDate(), LocalTime.of(resolvedHour, literal.getMinute()));
         } catch (DateTimeParseException ex) {
-            throw new BusinessException("No pude interpretar la fecha y hora indicadas: '" + expression + "'");
+            throw new BusinessException("No pude interpretar la fecha y hora indicadas: '" + expression
+                    + "'.\n\nPor ejemplo: \"mañana a las 15\"");
         }
     }
 
@@ -247,7 +341,7 @@ public class BusinessDateTimeResolver {
                 throw new BusinessException("La fecha indicada no existe: '" + described + "'");
             }
             if (!hasTime && date.isBefore(today)) {
-                throw new BusinessException("Esa fecha ya pasó. ¿Podés indicarme otra?");
+                throw new BusinessException("Esa fecha ya pasó. ¿Podés indicarme otra?\n\nPor ejemplo: \"mañana\"");
             }
         } else {
             date = validDateOrNull(today.getYear(), month, day);
@@ -262,11 +356,7 @@ public class BusinessDateTimeResolver {
         if (!hasTime) {
             throw new MissingTimeException(date);
         }
-        try {
-            return combineDateAndTime(expression, date, businessZone);
-        } catch (DateTimeException ex) {
-            throw new BusinessException("La hora indicada no es válida: '" + described + "'");
-        }
+        return combineDateAndTime(expression, date, businessZone);
     }
 
     private LocalDate validDateOrNull(int year, int month, int day) {
@@ -283,6 +373,10 @@ public class BusinessDateTimeResolver {
 
     private LocalDateTime tryParseRelative(String expression, ZoneId businessZone) {
         LocalDate today = now(businessZone).toLocalDate();
+
+        if (PAST_TOMORROW_PREFIX.matcher(expression).find()) {
+            return combineDateAndTime(expression, today.plusDays(2), businessZone);
+        }
 
         Matcher tomorrow = TOMORROW_PREFIX.matcher(expression);
         if (tomorrow.find()) {
@@ -342,9 +436,8 @@ public class BusinessDateTimeResolver {
         if (!matcher.find()) {
             throw new BusinessException("No pude interpretar la hora indicada: '" + expression + "'");
         }
-        int hour = Integer.parseInt(matcher.group(1));
         int minute = matcher.group(2) != null ? Integer.parseInt(matcher.group(2)) : 0;
-        int resolvedHour = resolveAmbiguousHour(hour, minute, expression, contextDate, businessZone);
+        int resolvedHour = resolveAmbiguousHour(matcher.group(1), minute, expression, contextDate, businessZone);
         return LocalDateTime.of(contextDate, LocalTime.of(resolvedHour, minute)).atZone(businessZone).toInstant();
     }
 
@@ -354,7 +447,7 @@ public class BusinessDateTimeResolver {
      */
     private static final Pattern BARE_TIME_MESSAGE = Pattern.compile(
             "(?i)^\\s*(?:a\\s+las\\s+)?(\\d{1,2})(?::(\\d{2}))?\\s*(?:hs?\\.?|horas?)?"
-                    + "(?:\\s+(?:de|por)\\s+la\\s+(tarde|mañana|noche))?\\s*$");
+                    + "(?:\\s+(?:de|por)\\s+la\\s+(?:tarde|mañana|noche))?\\s*$");
 
     /**
      * Interpreta un mensaje que es solo una hora contra una fecha ya conocida de la conversación.
@@ -373,21 +466,8 @@ public class BusinessDateTimeResolver {
             return Optional.empty();
         }
         ZoneId businessZone = validateZoneId(businessTimezone);
-        int hour = Integer.parseInt(matcher.group(1));
         int minute = matcher.group(2) != null ? Integer.parseInt(matcher.group(2)) : 0;
-        if (hour > 23 || minute > 59) {
-            throw new BusinessException("La hora indicada no es válida: '" + rawMessage.trim() + "'");
-        }
-
-        String marker = matcher.group(3) != null ? matcher.group(3).toLowerCase(Locale.ROOT) : null;
-        int resolvedHour;
-        if (marker == null) {
-            resolvedHour = resolveAmbiguousHour(hour, minute, rawMessage, contextDate, businessZone);
-        } else if (!marker.equals("mañana") && hour >= 1 && hour <= 11) {
-            resolvedHour = hour + 12; // "6 de la tarde" / "9 de la noche"
-        } else {
-            resolvedHour = hour;
-        }
+        int resolvedHour = resolveAmbiguousHour(matcher.group(1), minute, rawMessage, contextDate, businessZone);
         return Optional.of(LocalDateTime.of(contextDate, LocalTime.of(resolvedHour, minute))
                 .atZone(businessZone).toInstant());
     }
@@ -405,27 +485,31 @@ public class BusinessDateTimeResolver {
         if (!matcher.find()) {
             throw new MissingTimeException(date);
         }
-        int hour = Integer.parseInt(matcher.group(1));
         int minute = matcher.group(2) != null ? Integer.parseInt(matcher.group(2)) : 0;
-        int resolvedHour = resolveAmbiguousHour(hour, minute, expression, date, businessZone);
+        int resolvedHour = resolveAmbiguousHour(matcher.group(1), minute, expression, date, businessZone);
         return LocalDateTime.of(date, LocalTime.of(resolvedHour, minute));
     }
 
     /**
-     * Desambigua una hora de 12 horas (1-11) sin AM/PM explícito, en este orden:
-     * (1) marcadores textuales ("de la tarde", "por la mañana", etc.) en la expresión completa;
-     * (2) si la fecha resuelta es hoy y la lectura AM ya pasó pero la PM sigue siendo futura, se
-     *     prefiere PM; (3) si sigue sin poder resolverse, se pide aclaración al cliente. Horas
-     *     fuera del rango 1-11 (0, 12-23) no son ambiguas y se devuelven tal cual.
+     * Resuelve la hora del día en este orden: (1) marcadores textuales ("de la tarde", "por la
+     * mañana", etc.) en la expresión completa; (2) las horas fuera del rango ambiguo, o escritas con
+     * cero inicial ("08:00"), se toman tal cual; (3) si la fecha resuelta es hoy y la lectura AM ya
+     * pasó pero la PM sigue siendo futura, se prefiere PM; (4) si sigue sin poder resolverse, se pide
+     * aclaración al cliente.
+     *
+     * @throws InvalidTimeException si la hora no existe, o es "las 12 de la noche"
      */
-    private int resolveAmbiguousHour(int hour, int minute, String expression, LocalDate date, ZoneId businessZone) {
-        if (hour < AMBIGUOUS_HOUR_MIN || hour > AMBIGUOUS_HOUR_MAX) {
-            return hour;
+    private int resolveAmbiguousHour(String hourText, int minute, String expression, LocalDate date,
+                                     ZoneId businessZone) {
+        int hour = Integer.parseInt(hourText);
+        if (hour > 23 || minute > 59 || (hour == 12 && NIGHT_MARKER.matcher(expression).find())) {
+            throw new InvalidTimeException(date);
         }
         if (PM_MARKER.matcher(expression).find()) {
-            return hour + 12;
+            return hour >= 1 && hour <= 11 ? hour + 12 : hour;
         }
-        if (AM_MARKER.matcher(expression).find()) {
+        if (AM_MARKER.matcher(expression).find() || hourText.startsWith("0")
+                || hour < AMBIGUOUS_HOUR_MIN || hour > AMBIGUOUS_HOUR_MAX) {
             return hour;
         }
         if (date.equals(now(businessZone).toLocalDate())) {
@@ -436,7 +520,7 @@ public class BusinessDateTimeResolver {
                 return hour + 12;
             }
         }
-        throw new AmbiguousTimeException(hour, hour + 12, minute);
+        throw new AmbiguousTimeException(hour, hour + 12, minute, date);
     }
 
 }

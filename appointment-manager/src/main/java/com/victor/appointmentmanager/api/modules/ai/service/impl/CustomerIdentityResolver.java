@@ -7,7 +7,11 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.text.Normalizer;
+import java.util.Arrays;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -25,10 +29,62 @@ public class CustomerIdentityResolver {
 
     private static final Pattern NAME_LEAD_IN = Pattern.compile("(?i)^(soy|me llamo|mi nombre es)\\s+");
 
+    /** "sí, soy Ana", "ok, Ana": la cortesía inicial no forma parte del nombre. */
+    private static final Pattern COURTESY_LEAD_IN =
+            Pattern.compile("(?iu)^(?:s[ií]|ok|dale|claro|hola)(?:[\\s,.!]+|$)");
+    private static final Pattern TRAILING_THANKS = Pattern.compile("(?iu)[\\s,.]+(?:muchas\\s+)?gracias$");
+    private static final Pattern SYMBOLS = Pattern.compile("[\\p{So}\\p{Sk}\\x{FE0F}\\x{200D}]");
+    private static final Pattern TRAILING_PUNCTUATION = Pattern.compile("[\\s,.!]+$");
+    /** Palabras con letras, admitiendo apóstrofos, guiones e iniciales ("O'Brien", "J. Pérez"). */
+    private static final Pattern NAME_SHAPE =
+            Pattern.compile("^\\p{L}[\\p{L}\\p{M}'’.\\-]*(?:\\s+\\p{L}[\\p{L}\\p{M}'’.\\-]*)*$");
+    /** Si aparece alguna (sin acentos), el mensaje es una frase y no un nombre. */
+    private static final Set<String> NON_NAME_WORDS = Set.of(
+            "no", "si", "ok", "dale", "hola", "gracias", "quiero", "quisiera", "prefiero", "puedo", "puede",
+            "mejor", "pero", "para", "por", "favor", "que", "como", "cuando", "cuanto", "donde",
+            "hora", "horas", "horario", "turno", "reserva", "reservar", "cita", "cancelar", "cancela",
+            "cambiar", "cambiemos", "confirmo", "confirmar", "otro", "otra", "hoy", "manana", "tarde", "noche",
+            "lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "con", "es", "mi", "las",
+            "precio", "sale", "cuesta", "tienen", "hay", "esta", "nada", "olvidalo", "dejalo", "dejemos");
+    private static final int MAX_NAME_WORDS = 8;
+    private static final int MAX_NAME_PART_LENGTH = 100;
+
     private final CustomerRepository customerRepository;
 
     public Optional<Customer> findActive(Long businessId, String phone) {
         return customerRepository.findByBusinessIdAndPhoneAndActiveTrue(businessId, phone);
+    }
+
+    /**
+     * Devuelve el nombre contenido en el mensaje, o vacío si no parece un nombre (una frase, una
+     * pregunta, números o un texto que no entra en las columnas de Customer).
+     */
+    public Optional<String> extractName(String rawMessage) {
+        if (rawMessage == null) {
+            return Optional.empty();
+        }
+        String text = SYMBOLS.matcher(rawMessage).replaceAll("").trim();
+        text = COURTESY_LEAD_IN.matcher(text).replaceFirst("");
+        text = TRAILING_THANKS.matcher(text).replaceFirst("");
+        text = TRAILING_PUNCTUATION.matcher(stripLeadIn(text)).replaceFirst("");
+
+        if (!NAME_SHAPE.matcher(text).matches()) {
+            return Optional.empty();
+        }
+        String[] words = text.split("\\s+");
+        if (words.length > MAX_NAME_WORDS || Arrays.stream(words).anyMatch(this::isNonNameWord)) {
+            return Optional.empty();
+        }
+        String[] parts = splitName(text);
+        boolean fits = parts[0].length() <= MAX_NAME_PART_LENGTH
+                && (parts[1] == null || parts[1].length() <= MAX_NAME_PART_LENGTH);
+        return fits ? Optional.of(text) : Optional.empty();
+    }
+
+    private boolean isNonNameWord(String word) {
+        String normalized = Normalizer.normalize(word.toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
+                .replaceAll("[^a-z]", "");
+        return NON_NAME_WORDS.contains(normalized);
     }
 
     @Transactional

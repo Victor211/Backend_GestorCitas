@@ -56,6 +56,22 @@ public class ConversationReplyFormatter {
     private static final int MAX_SLOTS_PER_PERIOD = 8;
     private static final String SLOT_PICK_PROMPT =
             "¿Qué horario preferís? También podés indicarme otra hora y verifico si está disponible.";
+    /** "29 de noviembre a las 10:00": un día y hora que el bot interpreta sin depender del contexto. */
+    private static final DateTimeFormatter EXAMPLE_DATE_TIME_FORMATTER =
+            DateTimeFormatter.ofPattern("d 'de' MMMM 'a las' HH:mm", Locale.of("es", "ES"));
+
+    /**
+     * Agrega a una pregunta un ejemplo de cómo puede responderla el cliente. Cada ejemplo debe ser
+     * una respuesta que el bot realmente entienda en la etapa en la que se muestra.
+     */
+    public static String withExample(String question, String example) {
+        return question + "\n\nPor ejemplo: " + example;
+    }
+
+    /** Hora de ejemplo distinta de la que se está rechazando; siempre inequívoca (sin AM/PM). */
+    public String exampleTime(ZonedDateTime rejected) {
+        return rejected.getHour() == 15 ? "16:00" : "15:00";
+    }
 
     private final GuaraniAmountFormatter guaraniAmountFormatter;
 
@@ -65,8 +81,9 @@ public class ConversationReplyFormatter {
 
     /** Saludo completo y determinístico para un "Hola" puro en una conversación limpia. */
     public String pureGreeting(Business business) {
-        return greetingPrefix(business)
-                + "¿Te ayudo a reservar un turno o necesitás información sobre nuestros servicios?";
+        return withExample(greetingPrefix(business)
+                        + "¿Te ayudo a reservar un turno o necesitás información sobre nuestros servicios?",
+                "\"quiero un turno mañana a las 15\" o \"¿qué servicios tienen?\"");
     }
 
     // ---------------------------------------------------------------------------------------
@@ -78,7 +95,8 @@ public class ConversationReplyFormatter {
             + "2. ❌ Cancelar un turno\n"
             + "3. 🔄 Cambiar un turno\n"
             + "4. ℹ️ Información del negocio\n\n"
-            + "Respondé con el número de la opción o escribí lo que necesitás.";
+            + "Respondé con el número de la opción o escribí lo que necesitás.\n\n"
+            + "Por ejemplo: \"1\" o \"quiero un turno mañana a las 15\"";
 
     /** Bienvenida con el nombre real del negocio y el menú principal. */
     public String welcomeMenu(Business business) {
@@ -198,15 +216,18 @@ public class ConversationReplyFormatter {
                 .mapToObj(i -> (i + 1) + ". " + services.get(i).getName() + " — "
                         + guaraniAmountFormatter.format(services.get(i).getPrice()))
                 .collect(Collectors.joining("\n"));
-        return intro + "\n\n" + lines
-                + "\n\n¿Cuál te gustaría reservar?\nRespondé con el número de la opción o el nombre del servicio.";
+        return withExample(intro + "\n\n" + lines
+                        + "\n\n¿Cuál te gustaría reservar?\nRespondé con el número de la opción o el nombre del servicio.",
+                "\"1\" o \"" + services.get(0).getName() + "\"");
     }
 
     public String confirmationQuestion(Business business, Service service, Employee employee, Instant startAt) {
         ZonedDateTime localStart = startAt.atZone(ZoneId.of(business.getTimezone()));
         return employeeDisplayName(employee) + " está disponible " + describeDate(localStart)
                 + " a las " + LOCAL_TIME_FORMATTER.format(localStart) + " para " + service.getName()
-                + " por " + guaraniAmountFormatter.format(service.getPrice()) + ". ¿Confirmás?\n\nRespondé con Sí o No.";
+                + " por " + guaraniAmountFormatter.format(service.getPrice()) + ". ¿Confirmás?\n\nRespondé con Sí o No."
+                + "\n\nPor ejemplo: \"sí\" para reservar, \"no\" para cancelar o \"mejor a las "
+                + exampleTime(localStart) + "\" para cambiar la hora.";
     }
 
     /**
@@ -240,13 +261,14 @@ public class ConversationReplyFormatter {
         String lines = IntStream.range(0, appointments.size())
                 .mapToObj(i -> (i + 1) + ". " + describeAppointment(business, appointments.get(i)))
                 .collect(Collectors.joining("\n"));
-        return "Tenés varias reservas próximas:\n\n" + lines + "\n\n¿Cuál querés " + verb
-                + "? Respondé con el número.";
+        return withExample("Tenés varias reservas próximas:\n\n" + lines + "\n\n¿Cuál querés " + verb
+                + "? Respondé con el número.", "\"1\"");
     }
 
     public String cancelQuestion(Business business, AppointmentResponse appointment) {
-        return "Encontré tu reserva de " + describeAppointment(business, appointment)
-                + ". ¿Querés cancelarla? Respondé sí o no.";
+        return withExample("Encontré tu reserva de " + describeAppointment(business, appointment)
+                        + ". ¿Querés cancelarla? Respondé sí o no.",
+                "\"sí\" para cancelarla o \"no\" para conservarla.");
     }
 
     public String cancelDone(Business business, AppointmentResponse cancelled) {
@@ -258,14 +280,17 @@ public class ConversationReplyFormatter {
                 + "¿Para cuándo querés moverla?\n\n"
                 + "Decime el día y la hora. Por ejemplo:\n"
                 + "- \"Mañana a las 15\"\n"
-                + "- \"El 29 de octubre a las 14\"";
+                + "- \"El viernes a las 14\"\n"
+                + "- \"El mismo día a las 15\" (solo cambia la hora)";
     }
 
     public String reschedulePrompt(Business business, AppointmentResponse original, Instant newStartAt) {
         ZonedDateTime newLocal = newStartAt.atZone(ZoneId.of(business.getTimezone()));
-        return "Tu reserva es de " + describeAppointment(business, original) + ". ¿Querés pasarla a "
-                + describeDate(newLocal) + " a las " + LOCAL_TIME_FORMATTER.format(newLocal)
-                + "? Respondé sí o no.";
+        return withExample("Tu reserva es de " + describeAppointment(business, original) + ". ¿Querés pasarla a "
+                        + describeDate(newLocal) + " a las " + LOCAL_TIME_FORMATTER.format(newLocal)
+                        + "? Respondé sí o no.",
+                "\"sí\" para cambiarla, \"no\" para dejarla como está o \"mejor a las "
+                        + exampleTime(newLocal) + "\".");
     }
 
     public String rescheduleDone(Business business, AppointmentResponse updated) {
@@ -273,19 +298,22 @@ public class ConversationReplyFormatter {
     }
 
     public String rescheduleUnavailable(AvailabilityReason reason) {
-        return switch (reason) {
+        String question = switch (reason) {
             case OVERLAPPING -> "Ese horario ya está ocupado. ¿Qué otro horario preferís?";
             case OUTSIDE_SCHEDULE -> "Ese horario está fuera del horario de atención. ¿Qué otro preferís?";
             case IN_PAST -> "Esa hora ya pasó. ¿Qué otro horario preferís?";
             default -> "No hay disponibilidad para ese horario. ¿Qué otro preferís?";
         };
+        // Al rechazar el horario se descarta también la fecha: el ejemplo debe incluir el día.
+        return withExample(question, "\"mañana a las 15\"");
     }
 
     public String multipleEmployeesReply(Business business, List<Employee> candidates, Instant startAt) {
         ZonedDateTime local = startAt.atZone(ZoneId.of(business.getTimezone()));
         String names = joinWithAnd(candidates.stream().map(this::employeeDisplayName).toList());
-        return "Para " + describeDate(local) + " a las " + LOCAL_TIME_FORMATTER.format(local)
-                + " están disponibles " + names + ". ¿Con cuál prefieres reservar?";
+        return withExample("Para " + describeDate(local) + " a las " + LOCAL_TIME_FORMATTER.format(local)
+                        + " están disponibles " + names + ". ¿Con cuál prefieres reservar?",
+                "\"con " + employeeDisplayName(candidates.get(0)) + "\"");
     }
 
     public String employeeDisplayName(Employee employee) {
@@ -304,7 +332,11 @@ public class ConversationReplyFormatter {
         String time = LOCAL_TIME_FORMATTER.format(localStart);
         String dateDesc = describeDate(localStart);
         String name = employeeDisplayName(employee);
-        return switch (reason) {
+        // Salvo que la hora ya haya pasado, la fecha se conserva y alcanza con responder otra hora.
+        String example = reason == AvailabilityReason.IN_PAST
+                ? "\"mañana a las 15\""
+                : "\"" + exampleTime(localStart) + "\"";
+        String question = switch (reason) {
             case OVERLAPPING -> name + " no está disponible " + dateDesc + " a las " + time
                     + ". ¿Querés elegir otro horario?";
             case OUTSIDE_SCHEDULE -> name + " no atiende " + dateDesc + " a las " + time
@@ -316,6 +348,7 @@ public class ConversationReplyFormatter {
             case EMPLOYEE_NOT_FOUND, SERVICE_NOT_FOUND ->
                     name + " no está disponible en este momento. ¿Querés probar otro horario?";
         };
+        return withExample(question, example);
     }
 
     /**
@@ -329,12 +362,34 @@ public class ConversationReplyFormatter {
      */
     public String formatAvailabilityList(Business business, Service service, List<Instant> slots, int queryLimit) {
         if (slots.isEmpty()) {
-            return "Por ahora no encontré horarios disponibles para " + service.getName()
-                    + ". ¿Querés que probemos otro servicio o día?";
+            return noSlotsReply(service);
         }
         ZoneId zone = ZoneId.of(business.getTimezone());
-        return "Claro 😊 Para " + service.getName() + " tenemos estas opciones:\n\n"
-                + formatSlotsByDay(slots, zone, slots.size() >= queryLimit) + "\n\n" + SLOT_PICK_PROMPT;
+        return withExample("Claro 😊 Para " + service.getName() + " tenemos estas opciones:\n\n"
+                        + formatSlotsByDay(slots, zone, slots.size() >= queryLimit) + "\n\n" + SLOT_PICK_PROMPT,
+                "\"el " + exampleSlot(slots, zone) + "\"");
+    }
+
+    private String noSlotsReply(Service service) {
+        return withExample("Por ahora no encontré horarios disponibles para " + service.getName()
+                + ". ¿Querés que probemos otro servicio o día?", "\"el viernes\"");
+    }
+
+    /**
+     * Un horario real de la lista. Se evitan las horas de 1 a 8, que obligarían a preguntar AM/PM; si
+     * no hay otra, el ejemplo aclara "de la mañana".
+     */
+    private String exampleSlot(List<Instant> slots, ZoneId zone) {
+        return slots.stream()
+                .map(slot -> slot.atZone(zone))
+                .filter(slot -> !isAmbiguousHour(slot))
+                .findFirst()
+                .map(EXAMPLE_DATE_TIME_FORMATTER::format)
+                .orElseGet(() -> EXAMPLE_DATE_TIME_FORMATTER.format(slots.get(0).atZone(zone)) + " de la mañana");
+    }
+
+    private boolean isAmbiguousHour(ZonedDateTime time) {
+        return time.getHour() >= 1 && time.getHour() <= 8;
     }
 
     /**
@@ -351,11 +406,15 @@ public class ConversationReplyFormatter {
                         + formatSlotsByDay(entry.getValue(), zone, entry.getValue().size() >= queryLimit))
                 .collect(Collectors.joining("\n\n"));
         if (blocks.isBlank()) {
-            return "Por ahora no encontré horarios disponibles para " + service.getName()
-                    + ". ¿Querés que probemos otro servicio o día?";
+            return noSlotsReply(service);
         }
-        return "Para " + service.getName() + ":\n\n" + blocks + "\n\n"
-                + "¿Con quién y qué horario preferís? También podés indicarme otra hora y verifico si está disponible.";
+        Map.Entry<Employee, List<Instant>> first = slotsByEmployee.entrySet().stream()
+                .filter(entry -> !entry.getValue().isEmpty())
+                .findFirst()
+                .orElseThrow();
+        return withExample("Para " + service.getName() + ":\n\n" + blocks + "\n\n"
+                        + "¿Con quién y qué horario preferís? También podés indicarme otra hora y verifico si está disponible.",
+                "\"el " + exampleSlot(first.getValue(), zone) + " con " + employeeDisplayName(first.getKey()) + "\"");
     }
 
     /**
@@ -437,17 +496,19 @@ public class ConversationReplyFormatter {
         String time = LOCAL_TIME_FORMATTER.format(localStart);
         String serviceSuffix = serviceName != null ? " para " + serviceName : "";
         if (available) {
-            return "Sí, " + employee.getFirstName() + " está disponible " + describeDate(localStart) + " a las "
-                    + time + serviceSuffix + ". ¿Quieres reservar?";
+            return withExample("Sí, " + employee.getFirstName() + " está disponible " + describeDate(localStart)
+                    + " a las " + time + serviceSuffix + ". ¿Quieres reservar?",
+                    "\"sí\" para reservar o \"no\" para descartarlo.");
         }
-        return employee.getFirstName() + " no está disponible a las " + time
-                + ". ¿Quieres que te muestre otro horario?";
+        return withExample(employee.getFirstName() + " no está disponible a las " + time
+                + ". ¿Quieres que te muestre otro horario?", "\"a las " + exampleTime(localStart) + "\"");
     }
 
     /** Ningún profesional habilitado está libre en ese horario puntual. */
     public String noAvailabilityAt(ZonedDateTime localStart) {
-        return "No hay disponibilidad " + describeDate(localStart) + " a las "
-                + LOCAL_TIME_FORMATTER.format(localStart) + ". ¿Querés probar otro horario?";
+        return withExample("No hay disponibilidad " + describeDate(localStart) + " a las "
+                + LOCAL_TIME_FORMATTER.format(localStart) + ". ¿Querés probar otro horario?",
+                "\"" + exampleTime(localStart) + "\"");
     }
 
     public String describeDate(ZonedDateTime localStart) {

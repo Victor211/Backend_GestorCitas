@@ -244,19 +244,25 @@ limpia el borrador sin perder al cliente ya identificado.
 "mañana", "el próximo lunes") y toda desambiguación AM/PM se resuelve usando `Business.timezone`
 (`ZoneId.of(business.getTimezone())`), nunca la zona del servidor ni UTC hardcodeado. Cuando el cliente
 da una hora ambigua de 12 horas sin aclarar ("a las 4"), se intenta resolver en este orden: (1)
-marcadores textuales ("de la tarde", "por la mañana", etc.); (2) si la fecha es hoy y la lectura AM ya
-pasó pero la PM todavía no, se prefiere PM; (3) si sigue sin poder resolverse, el backend pregunta
-explícitamente ("¿Te referís a las 04:00 o a las 16:00?") en vez de asumir. Si el cliente da la fecha y
-la hora en mensajes separados ("hoy" → luego "a las 16"), la fecha ya resuelta se recuerda en
+marcadores textuales ("de la tarde", "por la mañana", "de la noche", etc.); (2) una hora escrita con
+cero inicial ("08:00") se toma en formato de 24 horas; (3) si la fecha es hoy y la lectura AM ya pasó
+pero la PM todavía no, se prefiere PM; (4) si sigue sin poder resolverse, el backend pregunta
+explícitamente ("¿Te referís a las 04:00 o a las 16:00?") en vez de asumir. Ante una hora ambigua o
+imposible ("a las 25", "12 de la noche") la fecha ya entendida se conserva y alcanza con responder la
+hora. Si el cliente da la fecha y la hora en mensajes separados ("hoy" → luego "a las 16"), la fecha ya resuelta se recuerda en
 `ConversationState.pendingDate`/`pendingStartAt` y solo se pregunta el dato faltante.
 
 **Confirmación obligatoria antes de crear.** Ningún `Appointment` se crea en el mismo turno en que se
 completan los datos: al juntarse servicio + horario + profesional, el backend pasa la conversación a
 `AWAITING_CONFIRMATION` y pregunta explícitamente. La clasificación de la respuesta ("sí"/"no"/"otra
 hora"/etc.) es 100% determinística (`ConfirmationClassifier`, normaliza acentos/mayúsculas y compara
-contra listas fijas de palabras) — la IA nunca decide si el cliente confirmó. Solo se vuelve a llamar a
-la IA en ese estado cuando el mensaje no matchea ninguna palabra clave, para extraer un posible cambio
-de dato (ej. "mejor a las 17"), y ahí se vuelve a presentar la confirmación con el dato actualizado.
+contra listas fijas de palabras) — la IA nunca decide si el cliente confirmó. Un sí o un rechazo solo
+cuentan si el mensaje entero lo es: "sí, pero a las 17" o "no, mejor a las 17" no reservan ni descartan,
+sino que se tratan como un cambio. Solo en ese caso se vuelve a llamar a la IA, para extraer el dato
+nuevo, y se presenta la confirmación actualizada; si no hay ningún cambio, se repite la propuesta
+aclarando que todavía no se reservó. Si el cambio pedido no se puede aplicar (ej. hora ambigua), la
+propuesta anterior deja de estar pendiente. En la etapa del nombre rigen las mismas reglas: el cliente
+puede cancelar o cambiar un dato, y la cita solo se crea cuando el mensaje es un nombre válido.
 
 **Revalidación al confirmar.** Entre la propuesta y el "sí" puede pasar tiempo real, así que la
 confirmación positiva vuelve a invocar `AppointmentService.create(...)` (las mismas validaciones reales:

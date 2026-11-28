@@ -2540,8 +2540,7 @@ class ConversationServiceImplTest {
                 .thenReturn(AvailabilityCheck.AVAILABLE);
         stubAi(RESCHEDULE_MSG, AI_RESCHEDULE);
         say(phone, RESCHEDULE_MSG);
-        stubAi("Sí, pero a las 17", "INTENT: BOOK_APPOINTMENT\nSTART_AT: a las 17\nCONFIDENCE: 0.8\nREPLY: ok");
-
+        // Es solo una hora con muletillas: se resuelve sin la IA.
         ConversationResponse result = say(phone, "Sí, pero a las 17");
 
         assertThat(result.getReply()).contains("¿Querés pasarla a").contains("17:00");
@@ -2550,10 +2549,13 @@ class ConversationServiceImplTest {
         assertThat(state.getStage()).isEqualTo(ConversationStage.AWAITING_RESCHEDULE_CONFIRM);
         assertThat(state.getPendingOperationNewStartAt()).isEqualTo(daysAhead(1, 17));
 
-        // Un "no, mejor el viernes" tampoco ejecuta ni descarta en silencio: es una modificación.
+        // Un "no, mejor el viernes" tampoco ejecuta ni descarta en silencio: propone el viernes a la
+        // hora que ya se había elegido, aunque la IA no extraiga la fecha.
         stubAi("No, mejor el viernes", "INTENT: RESCHEDULE_APPOINTMENT\nSTART_AT: NONE\nCONFIDENCE: 0.6\nREPLY: ok");
         ConversationResponse changed = say(phone, "No, mejor el viernes");
-        assertThat(changed.getReply()).contains("Todavía no cambié nada");
+        assertThat(changed.getReply()).contains("¿Querés pasarla a").contains("17:00");
+        assertThat(state.getPendingOperationNewStartAt().atZone(ASUNCION).getDayOfWeek())
+                .isEqualTo(java.time.DayOfWeek.FRIDAY);
         verify(appointmentService, never()).rescheduleForCustomer(anyLong(), anyLong(), anyLong(), any());
     }
 
@@ -2648,7 +2650,8 @@ class ConversationServiceImplTest {
                 + "2. ❌ Cancelar un turno\n"
                 + "3. 🔄 Cambiar un turno\n"
                 + "4. ℹ️ Información del negocio\n\n"
-                + "Respondé con el número de la opción o escribí lo que necesitás.");
+                + "Respondé con el número de la opción o escribí lo que necesitás.\n\n"
+                + "Por ejemplo: \"1\" o \"quiero un turno mañana a las 15\"");
         assertThat(statesByKey.get(key(1L, "+595981700001")).isMenuPending()).isTrue();
     }
 
@@ -2694,7 +2697,8 @@ class ConversationServiceImplTest {
                 + "¿Para cuándo querés moverla?\n\n"
                 + "Decime el día y la hora. Por ejemplo:\n"
                 + "- \"Mañana a las 15\"\n"
-                + "- \"El 29 de octubre a las 14\"");
+                + "- \"El viernes a las 14\"\n"
+                + "- \"El mismo día a las 15\" (solo cambia la hora)");
         assertThat(statesByKey.get(key(1L, phone)).getStage()).isEqualTo(ConversationStage.AWAITING_RESCHEDULE_TIME);
         verify(appointmentService, never()).rescheduleForCustomer(anyLong(), anyLong(), anyLong(), any());
         verify(aiProvider, never()).generateResponse(anyString(), eq("2."));
@@ -2922,6 +2926,365 @@ class ConversationServiceImplTest {
     // ---------------------------------------------------------------------------------------
     // GS-BOT-006: fecha conservada tras un rechazo por disponibilidad y horas sueltas ("19hs")
     // ---------------------------------------------------------------------------------------
+
+    // ---------------------------------------------------------------------------------------
+    // Respuestas condicionales ante una propuesta y etapa del nombre
+    // ---------------------------------------------------------------------------------------
+
+    /** Propuesta pendiente: "Corte" mañana a las 14 con Juan. */
+    private ConversationState proposeCorteTomorrowAt14(String phone) {
+        startCorteTomorrow(phone, employee(3L, "Juan", "Gómez", corteService()));
+        assertThat(say(phone, "14").getReply()).contains("¿Confirmás?");
+        return statesByKey.get(key(1L, phone));
+    }
+
+    /** Igual que la anterior, para un teléfono sin Customer que ya respondió "sí". */
+    private ConversationState reachNameStage(String phone) {
+        ConversationState state = proposeCorteTomorrowAt14(phone);
+        customersByPhone.remove(phone);
+        state.setCustomerId(null);
+        assertThat(say(phone, "sí").getReply()).contains("¿Cuál es tu nombre?");
+        return state;
+    }
+
+    private static String aiNewTime(String startAt) {
+        return "INTENT: BOOK_APPOINTMENT\nSTART_AT: " + startAt + "\nCONFIDENCE: 0.9\nREPLY: no importa";
+    }
+
+    private static final String AI_NOTHING_NEW = "INTENT: UNKNOWN\nCONFIDENCE: 0.3\nREPLY: Listo, reservado";
+
+    @Test
+    void yesWithAChangeProposesTheNewTimeInsteadOfBookingTheOldOne() {
+        String phone = "+595981920001";
+        ConversationState state = proposeCorteTomorrowAt14(phone);
+        lenientAi("sí, pero a las 17", aiNewTime("a las 17"));
+
+        ConversationResponse reply = say(phone, "sí, pero a las 17");
+
+        assertThat(reply.getReply()).contains("17:00").contains("¿Confirmás?");
+        assertThat(state.getPendingStartAt()).isEqualTo(tomorrowAt(17));
+        verify(appointmentService, never()).create(any(), any());
+    }
+
+    @Test
+    void noWithAChangeKeepsTheDraftAndProposesTheNewTime() {
+        String phone = "+595981920002";
+        ConversationState state = proposeCorteTomorrowAt14(phone);
+        lenientAi("no, mejor a las 17", aiNewTime("a las 17"));
+
+        say(phone, "no, mejor a las 17");
+
+        assertThat(state.getPendingServiceId()).isEqualTo(4L);
+        assertThat(state.getPendingStartAt()).isEqualTo(tomorrowAt(17));
+        assertThat(state.getStage()).isEqualTo(ConversationStage.AWAITING_CONFIRMATION);
+        verify(appointmentService, never()).create(any(), any());
+    }
+
+    @Test
+    void anUnclearReplyRepeatsTheProposalInsteadOfUsingTheAiText() {
+        String phone = "+595981920003";
+        ConversationState state = proposeCorteTomorrowAt14(phone);
+        lenientAi("mmm a ver", AI_NOTHING_NEW);
+
+        ConversationResponse reply = say(phone, "mmm a ver");
+
+        assertThat(reply.getReply()).startsWith("Todavía no reservé nada.").contains("¿Confirmás?")
+                .doesNotContain("Listo, reservado");
+        assertThat(state.getStage()).isEqualTo(ConversationStage.AWAITING_CONFIRMATION);
+        verify(appointmentService, never()).create(any(), any());
+    }
+
+    @Test
+    void anAmbiguousNewTimeDiscardsTheProposedOne() {
+        String phone = "+595981920004";
+        ConversationState state = proposeCorteTomorrowAt14(phone);
+
+        assertThat(say(phone, "5").getReply()).contains("¿Te referís a las 05:00 o a las 17:00?");
+
+        assertThat(state.getPendingStartAt()).isNull();
+        assertThat(state.getPendingDate()).isEqualTo(tomorrow());
+        assertThat(state.getStage()).isEqualTo(ConversationStage.COLLECTING);
+        verify(appointmentService, never()).create(any(), any());
+    }
+
+    @Test
+    void anAmbiguousNewTimeExtractedByTheAiAlsoDiscardsTheProposedOne() {
+        String phone = "+595981920005";
+        ConversationState state = proposeCorteTomorrowAt14(phone);
+        lenientAi("mejor a las 5", aiNewTime("a las 5"));
+
+        say(phone, "mejor a las 5");
+
+        assertThat(state.getPendingStartAt()).isNull();
+        assertThat(state.getStage()).isEqualTo(ConversationStage.COLLECTING);
+        verify(appointmentService, never()).create(any(), any());
+    }
+
+    @Test
+    void refusingAtTheNameStageCancelsWithoutCreatingCustomerOrAppointment() {
+        String phone = "+595981920006";
+        ConversationState state = reachNameStage(phone);
+
+        ConversationResponse reply = say(phone, "mejor no");
+
+        assertThat(reply.getReply()).contains("cancelé la propuesta");
+        assertThat(state.getPendingServiceId()).isNull();
+        assertThat(customersByPhone).doesNotContainKey(phone);
+        verify(appointmentService, never()).create(any(), any());
+    }
+
+    @Test
+    void aQuestionAtTheNameStageAsksForTheNameAgain() {
+        String phone = "+595981920007";
+        ConversationState state = reachNameStage(phone);
+        lenientAi("¿cuánto sale?", AI_NOTHING_NEW);
+
+        ConversationResponse reply = say(phone, "¿cuánto sale?");
+
+        assertThat(reply.getReply()).contains("¿Me decís tu nombre?");
+        assertThat(state.getStage()).isEqualTo(ConversationStage.AWAITING_CUSTOMER_NAME);
+        assertThat(customersByPhone).doesNotContainKey(phone);
+        verify(appointmentService, never()).create(any(), any());
+    }
+
+    @Test
+    void aChangeAtTheNameStageProposesItAgainWithoutCreatingAnything() {
+        String phone = "+595981920008";
+        ConversationState state = reachNameStage(phone);
+        lenientAi("mejor a las 17", aiNewTime("a las 17"));
+
+        ConversationResponse reply = say(phone, "mejor a las 17");
+
+        assertThat(reply.getReply()).contains("17:00").contains("¿Confirmás?");
+        assertThat(state.getStage()).isEqualTo(ConversationStage.AWAITING_CONFIRMATION);
+        assertThat(customersByPhone).doesNotContainKey(phone);
+        verify(appointmentService, never()).create(any(), any());
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Ejemplos de respuesta: lo que el bot sugiere escribir tiene que funcionar
+    // ---------------------------------------------------------------------------------------
+
+    @Test
+    void theChangeSuggestedInTheProposalIsUnderstood() {
+        String phone = "+595981930001";
+        ConversationState state = proposeCorteTomorrowAt14(phone);
+        lenientAi("mejor a las 15:00", aiNewTime("a las 15:00"));
+
+        ConversationResponse reply = say(phone, "mejor a las 15:00");
+
+        assertThat(state.getPendingStartAt()).isEqualTo(tomorrowAt(15));
+        assertThat(reply.getReply()).contains("Por ejemplo: \"sí\" para reservar")
+                .contains("\"mejor a las 16:00\"");
+    }
+
+    @Test
+    void theHourSuggestedAfterRejectingTheTimeIsUnderstood() {
+        String phone = "+595981930002";
+        ConversationState state = proposeCorteTomorrowAt14(phone);
+
+        assertThat(say(phone, "otra hora").getReply()).endsWith("Por ejemplo: \"15:00\"");
+        say(phone, "15:00");
+
+        assertThat(state.getPendingStartAt()).isEqualTo(tomorrowAt(15));
+        assertThat(state.getStage()).isEqualTo(ConversationStage.AWAITING_CONFIRMATION);
+    }
+
+    @Test
+    void theNameSuggestedWhenAskingForItIsAccepted() {
+        assertThat(new CustomerIdentityResolver(customerRepository).extractName("Ana Gómez")).isPresent();
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // La fecha se conserva cuando falta aclarar la hora
+    // ---------------------------------------------------------------------------------------
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"mañana a las 4", "mañana a las 25"})
+    void answeringOnlyTheHourAfterAClarificationKeepsTheRequestedDate(String startAt) {
+        String phone = "+595981940001";
+        existingCustomer(phone, "Cristian");
+        Employee juan = employee(3L, "Juan", "Gómez", corteService());
+        stubServiceLookup("Corte", corteService());
+        stubEmployeeListing(juan);
+        lenientAi("Quiero un corte", "INTENT: BOOK_APPOINTMENT\nSERVICE_NAME: Corte\nSTART_AT: " + startAt
+                + "\nCONFIDENCE: 0.9\nREPLY: no importa");
+
+        say(phone, "Quiero un corte");
+        ConversationState state = statesByKey.get(key(1L, phone));
+        assertThat(state.getPendingDate()).isEqualTo(tomorrow());
+
+        say(phone, "16:00");
+
+        assertThat(state.getPendingStartAt()).isEqualTo(tomorrowAt(16));
+        assertThat(state.getStage()).isEqualTo(ConversationStage.AWAITING_CONFIRMATION);
+    }
+
+    @Test
+    void anAmbiguousChangeWithANewDateKeepsThatDateInsteadOfTheProposedOne() {
+        String phone = "+595981940002";
+        ConversationState state = proposeCorteTomorrowAt14(phone);
+        lenientAi("mejor pasado mañana a las 4", aiNewTime("pasado mañana a las 4"));
+
+        say(phone, "mejor pasado mañana a las 4");
+
+        assertThat(state.getPendingDate()).isEqualTo(tomorrow().plusDays(1));
+        assertThat(state.getPendingStartAt()).isNull();
+        verify(appointmentService, never()).create(any(), any());
+    }
+
+    @Test
+    void anUnclearNewHourWhileConfirmingARescheduleNeverExecutesTheOldProposal() {
+        String phone = "+595981940003";
+        Customer customer = existingCustomer(phone, "Cristian");
+        stubOwnAppointments(customer, apptResponse(50L, customer.getId(), "Corte Premium", daysAhead(2, 14),
+                AppointmentStatus.CONFIRMED));
+        when(appointmentService.checkRescheduleForCustomer(eq(1L), eq(customer.getId()), eq(50L), any(Instant.class)))
+                .thenReturn(AvailabilityCheck.AVAILABLE);
+        lenientAi("cambiar a mañana a las 15",
+                "INTENT: RESCHEDULE_APPOINTMENT\nSTART_AT: mañana a las 15\nCONFIDENCE: 0.9\nREPLY: no importa");
+        lenientAi("mejor a las 5", aiNewTime("a las 5"));
+        lenientAi("17:00", aiNewTime("a las 17:00"));
+        say(phone, "cambiar a mañana a las 15");
+        ConversationState state = statesByKey.get(key(1L, phone));
+
+        say(phone, "mejor a las 5");
+
+        assertThat(state.getStage()).isEqualTo(ConversationStage.AWAITING_RESCHEDULE_TIME);
+        assertThat(state.getPendingOperationNewStartAt()).isNull();
+        assertThat(state.getPendingOperationNewDate()).isEqualTo(tomorrow());
+
+        say(phone, "17:00");
+
+        assertThat(state.getPendingOperationNewStartAt()).isEqualTo(tomorrowAt(17));
+        verify(appointmentService, never()).rescheduleForCustomer(anyLong(), anyLong(), anyLong(), any());
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Reprogramar cambiando solo la hora (o solo el día)
+    // ---------------------------------------------------------------------------------------
+
+    /** Menú "3" con una única cita dentro de dos días a las 10:00. */
+    private ConversationState startRescheduleOfAppointmentInTwoDays(String phone) {
+        Customer customer = existingCustomer(phone, "Cristian");
+        stubOwnAppointments(customer, apptResponse(50L, customer.getId(), "Corte Premium", daysAhead(2, 10),
+                AppointmentStatus.CONFIRMED));
+        lenient().when(appointmentService.checkRescheduleForCustomer(eq(1L), eq(customer.getId()), eq(50L),
+                any(Instant.class))).thenReturn(AvailabilityCheck.AVAILABLE);
+        greet(phone);
+        say(phone, "3");
+        return statesByKey.get(key(1L, phone));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "Para ese mismo día a las 15 horas", "Para ese mismo día a las 15", "El mismo día a las 15",
+            "ese día a las 15hs, por favor", "a las 15 del mismo día", "a las 15", "15:00", "15"})
+    void changingOnlyTheTimeKeepsTheDayOfTheAppointment(String message) {
+        String phone = "+595981950001";
+        ConversationState state = startRescheduleOfAppointmentInTwoDays(phone);
+
+        ConversationResponse reply = say(phone, message);
+
+        assertThat(reply.getReply()).contains("¿Querés pasarla a").contains("15:00");
+        assertThat(state.getPendingOperationNewStartAt()).isEqualTo(daysAhead(2, 15));
+        verify(appointmentService, never()).rescheduleForCustomer(anyLong(), anyLong(), anyLong(), any());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"15", "a las 15", "ese mismo día a las 15"})
+    void aTimeWithoutDateExtractedByTheAiAlsoKeepsTheDayOfTheAppointment(String extracted) {
+        String phone = "+595981950002";
+        ConversationState state = startRescheduleOfAppointmentInTwoDays(phone);
+        lenientAi("podría ser tipo tres de la siesta", aiNewTime(extracted));
+
+        say(phone, "podría ser tipo tres de la siesta");
+
+        assertThat(state.getPendingOperationNewStartAt()).isEqualTo(daysAhead(2, 15));
+    }
+
+    @Test
+    void sayingOnlyTheSameDayAsksForTheHour() {
+        String phone = "+595981950003";
+        ConversationState state = startRescheduleOfAppointmentInTwoDays(phone);
+
+        assertThat(say(phone, "para ese mismo día").getReply()).contains("¿A qué hora");
+        say(phone, "15:00");
+
+        assertThat(state.getPendingOperationNewStartAt()).isEqualTo(daysAhead(2, 15));
+    }
+
+    @Test
+    void anotherDayAtTheSameTimeKeepsTheHourOfTheAppointment() {
+        String phone = "+595981950004";
+        ConversationState state = startRescheduleOfAppointmentInTwoDays(phone);
+        lenientAi("mañana a la misma hora", aiNewTime("mañana"));
+
+        say(phone, "mañana a la misma hora");
+
+        assertThat(state.getPendingOperationNewStartAt()).isEqualTo(tomorrowAt(10));
+    }
+
+    @Test
+    void afterAnUnavailableHourAnotherHourStaysOnTheRequestedDay() {
+        String phone = "+595981950005";
+        ConversationState state = startRescheduleOfAppointmentInTwoDays(phone);
+        Long customerId = state.getCustomerId();
+        when(appointmentService.checkRescheduleForCustomer(1L, customerId, 50L, tomorrowAt(20)))
+                .thenReturn(AvailabilityCheck.unavailable(AvailabilityReason.OUTSIDE_SCHEDULE));
+        lenientAi("mañana a las 20", aiNewTime("mañana a las 20"));
+
+        say(phone, "mañana a las 20");
+        say(phone, "15");
+
+        assertThat(state.getPendingOperationNewStartAt()).isEqualTo(tomorrowAt(15));
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // El cliente indica solo el día: nunca se asume una hora
+    // ---------------------------------------------------------------------------------------
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+            "Para mañana                   | mañana a las 08:00",
+            "mañana                        | mañana a las 15",
+            "mañana                        | a las 8",
+            "me gustaría ir mañana         | mañana a las 08:00",
+            "mañana por la tarde si se puede | mañana de la tarde a las 3"})
+    void anHourTheCustomerNeverSaidIsIgnoredAndAsked(String message, String aiStartAt) {
+        String phone = "+595981960001";
+        existingCustomer(phone, "Cristian");
+        Service corte = corteService();
+        stubServiceLookup("Corte", corte);
+        stubEmployeeListing(employee(3L, "Juan", "Gómez", corte));
+        lenientAi("Quiero un corte", "INTENT: BOOK_APPOINTMENT\nSERVICE_NAME: Corte\nCONFIDENCE: 0.9\nREPLY: no");
+        lenientAi(message, aiNewTime(aiStartAt));
+        say(phone, "Quiero un corte");
+
+        ConversationResponse reply = say(phone, message);
+
+        ConversationState state = statesByKey.get(key(1L, phone));
+        assertThat(reply.getReply()).contains("¿A qué hora");
+        assertThat(state.getPendingDate()).isEqualTo(tomorrow());
+        assertThat(state.getPendingStartAt()).isNull();
+
+        say(phone, "15:00");
+
+        assertThat(state.getPendingStartAt()).isEqualTo(tomorrowAt(15));
+        assertThat(state.getStage()).isEqualTo(ConversationStage.AWAITING_CONFIRMATION);
+    }
+
+    @Test
+    void reschedulingToADayWithoutHourAsksForItInsteadOfAcceptingTheAiHour() {
+        String phone = "+595981960002";
+        ConversationState state = startRescheduleOfAppointmentInTwoDays(phone);
+        lenientAi("Para mañana", aiNewTime("mañana a las 08:00"));
+
+        assertThat(say(phone, "Para mañana").getReply()).contains("¿A qué hora");
+
+        assertThat(state.getPendingOperationNewDate()).isEqualTo(tomorrow());
+        assertThat(state.getPendingOperationNewStartAt()).isNull();
+    }
 
     private LocalDate tomorrow() {
         return LocalDate.now(ASUNCION).plusDays(1);
@@ -3221,7 +3584,7 @@ class ConversationServiceImplTest {
 
         assertThat(reply).contains("• Por la mañana: 08:00, 08:30, 09:00, 09:30, 10:00, 10:30, 11:00, 11:30");
         assertThat(reply).doesNotContain("más").doesNotContain("Mañana: Mañana");
-        assertThat(reply).contains("Mañana (").endsWith("verifico si está disponible.");
+        assertThat(reply).contains("Mañana (").contains("verifico si está disponible.");
     }
 
     @Test

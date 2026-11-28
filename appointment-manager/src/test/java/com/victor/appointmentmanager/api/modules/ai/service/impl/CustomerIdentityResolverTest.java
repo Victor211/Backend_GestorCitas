@@ -6,6 +6,9 @@ import com.victor.appointmentmanager.api.shared.entity.Business;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -80,6 +83,31 @@ class CustomerIdentityResolverTest {
 
         assertThat(created.getFirstName()).isEqualTo("Cristian");
         assertThat(created.getLastName()).isEqualTo("Benitez");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "María | María",
+            "Me llamo Cristian Benitez. | Cristian Benitez",
+            "Sí, soy Ana Gómez | Ana Gómez",
+            "Hola, Juan de la Cruz 😊 | Juan de la Cruz",
+            "Ana O'Brien, gracias | Ana O'Brien",
+            "J. Pérez | J. Pérez"})
+    void extractNameReturnsOnlyTheName(String message, String expected) {
+        assertThat(resolver.extractName(message)).contains(expected);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "   ", "sí", "mejor no", "a las 17", "mejor a las 17", "¿cuánto sale?",
+            "dónde queda?", "quiero otro horario", "hola", "👍", "0981 123 456"})
+    void extractNameRejectsMessagesThatAreNotAName(String message) {
+        assertThat(resolver.extractName(message)).isEmpty();
+    }
+
+    @Test
+    void extractNameRejectsNamesThatDoNotFitTheColumns() {
+        assertThat(resolver.extractName("a".repeat(101))).isEmpty();
+        assertThat(resolver.extractName("Ana " + "b".repeat(101))).isEmpty();
     }
 
     @Test
