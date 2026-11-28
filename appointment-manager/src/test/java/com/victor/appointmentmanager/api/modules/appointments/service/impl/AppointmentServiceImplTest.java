@@ -148,7 +148,7 @@ class AppointmentServiceImplTest {
         // bloqueo específicas sobreescriben este comportamiento. Las lecturas con filtro de activos
         // siguen siendo las que cada test stubea, por lo que las reglas existentes no cambian.
         lenient().when(customerRepository.findByIdAndBusinessIdForShare(2L, 1L)).thenReturn(Optional.of(customer));
-        lenient().when(employeeRepository.findByIdAndBusinessIdForShare(3L, 1L)).thenReturn(Optional.of(employee));
+        lenient().when(employeeRepository.findByIdAndBusinessIdForUpdate(3L, 1L)).thenReturn(Optional.of(employee));
         lenient().when(serviceRepository.findByIdAndBusinessIdForShare(4L, 1L)).thenReturn(Optional.of(service));
     }
 
@@ -193,7 +193,7 @@ class AppointmentServiceImplTest {
     }
 
     // ------------------------------------------------------------------
-    // GS-DELETE-003: bloqueo compartido de los registros referenciados
+    // GS-DELETE-003: bloqueo de los registros referenciados (empleado en exclusiva)
     // ------------------------------------------------------------------
 
     @Test
@@ -214,7 +214,7 @@ class AppointmentServiceImplTest {
 
         InOrder order = inOrder(customerRepository, employeeRepository, serviceRepository, appointmentRepository);
         order.verify(customerRepository).findByIdAndBusinessIdForShare(2L, 1L);
-        order.verify(employeeRepository).findByIdAndBusinessIdForShare(3L, 1L);
+        order.verify(employeeRepository).findByIdAndBusinessIdForUpdate(3L, 1L);
         order.verify(serviceRepository).findByIdAndBusinessIdForShare(4L, 1L);
         order.verify(customerRepository).findByIdAndBusinessIdAndActiveTrue(2L, 1L);
         order.verify(employeeRepository).findByIdAndBusinessIdAndActiveTrue(3L, 1L);
@@ -230,14 +230,14 @@ class AppointmentServiceImplTest {
         assertThatThrownBy(() -> appointmentService.create(buildCreateRequest()))
                 .isInstanceOf(CustomerNotFoundException.class);
 
-        verify(employeeRepository, never()).findByIdAndBusinessIdForShare(any(), any());
+        verify(employeeRepository, never()).findByIdAndBusinessIdForUpdate(any(), any());
         verify(appointmentRepository, never()).save(any());
     }
 
     @Test
     void employeeDeletedBeforeLockIsReportedAsNotFoundWithoutLockingTheService() {
         when(businessRepository.findByIdAndActiveTrue(1L)).thenReturn(Optional.of(business));
-        when(employeeRepository.findByIdAndBusinessIdForShare(3L, 1L)).thenReturn(Optional.empty());
+        when(employeeRepository.findByIdAndBusinessIdForUpdate(3L, 1L)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> appointmentService.create(buildCreateRequest()))
                 .isInstanceOf(ResourceNotFoundException.class)
@@ -488,7 +488,7 @@ class AppointmentServiceImplTest {
         Instant newStart = startAt.plusSeconds(3600);
         request.setStartAt(newStart);
 
-        when(appointmentRepository.findByIdAndBusinessId(100L, 1L)).thenReturn(Optional.of(appointment));
+        when(appointmentRepository.findByIdAndBusinessIdForUpdate(100L, 1L)).thenReturn(Optional.of(appointment));
         when(scheduleRepository.findByEmployeeIdAndDayOfWeekAndActiveTrueOrderByStartTimeAsc(3L, DayOfWeek.MONDAY))
                 .thenReturn(List.of(schedule));
         when(appointmentRepository.existsOverlapping(3L, newStart, newStart.plusSeconds(1800), 100L,
@@ -510,7 +510,7 @@ class AppointmentServiceImplTest {
         Instant newStart = startAt.plusSeconds(3600);
         request.setStartAt(newStart);
 
-        when(appointmentRepository.findByIdAndBusinessId(100L, 1L)).thenReturn(Optional.of(appointment));
+        when(appointmentRepository.findByIdAndBusinessIdForUpdate(100L, 1L)).thenReturn(Optional.of(appointment));
         when(scheduleRepository.findByEmployeeIdAndDayOfWeekAndActiveTrueOrderByStartTimeAsc(3L, DayOfWeek.MONDAY))
                 .thenReturn(List.of(schedule));
         when(appointmentRepository.existsOverlapping(3L, newStart, newStart.plusSeconds(1800), 100L,
@@ -531,7 +531,7 @@ class AppointmentServiceImplTest {
         Instant newStart = startAt.plusSeconds(3600);
         request.setStartAt(newStart);
 
-        when(appointmentRepository.findByIdAndBusinessId(100L, 1L)).thenReturn(Optional.of(appointment));
+        when(appointmentRepository.findByIdAndBusinessIdForUpdate(100L, 1L)).thenReturn(Optional.of(appointment));
         when(scheduleRepository.findByEmployeeIdAndDayOfWeekAndActiveTrueOrderByStartTimeAsc(3L, DayOfWeek.MONDAY))
                 .thenReturn(List.of(schedule));
         when(appointmentRepository.existsOverlapping(3L, newStart, newStart.plusSeconds(1800), 100L,
@@ -550,7 +550,7 @@ class AppointmentServiceImplTest {
         RescheduleAppointmentRequest request = new RescheduleAppointmentRequest();
         request.setStartAt(startAt.plusSeconds(3600));
 
-        when(appointmentRepository.findByIdAndBusinessId(100L, 1L)).thenReturn(Optional.of(appointment));
+        when(appointmentRepository.findByIdAndBusinessIdForUpdate(100L, 1L)).thenReturn(Optional.of(appointment));
 
         assertThatThrownBy(() -> appointmentService.reschedule(100L, request))
                 .isInstanceOf(BusinessException.class);

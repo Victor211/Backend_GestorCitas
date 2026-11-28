@@ -20,6 +20,12 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Long>,
 
     Optional<Appointment> findByIdAndBusinessId(Long id, Long businessId);
 
+    /** Lectura con bloqueo de escritura sobre la cita, para reprogramarla desde el panel. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT a FROM Appointment a WHERE a.id = :id AND a.business.id = :businessId")
+    Optional<Appointment> findByIdAndBusinessIdForUpdate(@Param("id") Long id,
+                                                         @Param("businessId") Long businessId);
+
     /** Lectura filtrada por dueño: una cita ajena (otro cliente o negocio) nunca se devuelve. */
     @EntityGraph(attributePaths = {"customer", "employee", "service"})
     Optional<Appointment> findByIdAndBusinessIdAndCustomerId(Long id, Long businessId, Long customerId);

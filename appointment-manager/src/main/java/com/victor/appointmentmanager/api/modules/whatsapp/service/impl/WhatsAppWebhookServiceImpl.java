@@ -52,6 +52,7 @@ public class WhatsAppWebhookServiceImpl implements WhatsAppWebhookService {
     private final ConversationMessageService conversationMessageService;
     private final WhatsAppClient whatsAppClient;
     private final String verifyToken;
+    private final PerKeyLock conversationLock = new PerKeyLock();
 
     public WhatsAppWebhookServiceImpl(ObjectMapper objectMapper,
                                        WhatsAppSignatureValidator signatureValidator,
@@ -163,18 +164,28 @@ public class WhatsAppWebhookServiceImpl implements WhatsAppWebhookService {
             return;
         }
 
+        // Los mensajes de un mismo cliente se procesan de a uno: cada uno lee el estado de la
+        // conversación que dejó el anterior. El evento ya quedó registrado arriba, así que un reintento
+        // de Meta mientras este espera se descarta como duplicado.
+        Business activeBusiness = business.get();
+        conversationLock.runExclusively(activeBusiness.getId() + ":" + message.getFrom(),
+                () -> processRegisteredMessage(activeBusiness, message, event));
+    }
+
+    private void processRegisteredMessage(Business business, WhatsAppInboundMessage message,
+                                          WhatsAppInboundEvent event) {
         try {
-            handleMessage(business.get(), message);
+            handleMessage(business, message);
             eventTracker.markProcessed(event.getId());
             log.info("Mensaje de WhatsApp procesado. externalMessageId={}, businessId={}, senderPhone={}, "
                             + "resultado=PROCESSED",
-                    event.getExternalMessageId(), business.get().getId(), maskPhone(message.getFrom()));
+                    event.getExternalMessageId(), business.getId(), maskPhone(message.getFrom()));
         } catch (RuntimeException ex) {
             String sanitized = sanitizeErrorMessage(ex);
             eventTracker.markFailed(event.getId(), sanitized);
             log.error("Error procesando mensaje de WhatsApp. externalMessageId={}, businessId={}, senderPhone={}, "
                             + "resultado=FAILED, error={}",
-                    event.getExternalMessageId(), business.get().getId(), maskPhone(message.getFrom()), sanitized);
+                    event.getExternalMessageId(), business.getId(), maskPhone(message.getFrom()), sanitized);
         }
     }
 

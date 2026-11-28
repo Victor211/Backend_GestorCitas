@@ -94,7 +94,7 @@ public class AppointmentServiceImpl implements AppointmentService {
     public AppointmentResponse create(Long businessId, CreateAppointmentRequest request) {
         Business business = findActiveBusinessOrThrow(businessId);
 
-        lockReferencedRecordsForShare(businessId, request);
+        lockReferencedRecords(businessId, request);
 
         Customer customer = findOwnedCustomerOrThrow(request.getCustomerId(), businessId);
         Employee employee = findOwnedEmployeeOrThrow(request.getEmployeeId(), businessId);
@@ -144,11 +144,14 @@ public class AppointmentServiceImpl implements AppointmentService {
     @Override
     @Transactional
     public AppointmentResponse reschedule(Long businessId, Long id, RescheduleAppointmentRequest request) {
-        Appointment appointment = findByIdAndBusinessOrThrow(id, businessId);
+        Appointment appointment = appointmentRepository.findByIdAndBusinessIdForUpdate(id, businessId)
+                .orElseThrow(() -> new AppointmentNotFoundException("Cita no encontrada con id " + id));
 
         if (appointment.getStatus() == AppointmentStatus.CANCELLED) {
             throw new BusinessException("No se puede reprogramar una cita cancelada");
         }
+
+        lockEmployeeForBooking(businessId, appointment.getEmployee().getId());
 
         Instant newEndAt = calculateEndAt(request.getStartAt(), appointment.getService());
         assertBookable(appointment.getBusiness(), appointment.getEmployee(), appointment.getService(),
@@ -242,6 +245,7 @@ public class AppointmentServiceImpl implements AppointmentService {
                                                       Instant newStartAt) {
         Appointment appointment = findOwnedForUpdateOrThrow(businessId, customerId, appointmentId);
         assertModifiableByCustomer(appointment);
+        lockEmployeeForBooking(businessId, appointment.getEmployee().getId());
 
         Instant newEndAt = calculateEndAt(newStartAt, appointment.getService());
         assertBookable(appointment.getBusiness(), appointment.getEmployee(), appointment.getService(),
@@ -405,9 +409,13 @@ public class AppointmentServiceImpl implements AppointmentService {
     }
 
     /**
-     * Protocolo de sincronización con la eliminación definitiva (GS-DELETE-003): antes de leer y validar los
-     * registros que la cita va a referenciar, se toma FOR SHARE sobre cada uno y se mantiene hasta el commit.
-     * La eliminación definitiva toma FOR UPDATE sobre su propia fila, por lo que:
+     * Bloqueos de la creación, tomados antes de leer y validar, y mantenidos hasta el commit.
+     *
+     * <p>El empleado se bloquea en exclusiva ({@link #lockEmployeeForBooking}) para que dos operaciones
+     * sobre su agenda no comprueben a la vez que un horario está libre.</p>
+     *
+     * <p>Sincronización con la eliminación definitiva (GS-DELETE-003): Customer y Service se toman FOR
+     * SHARE. La eliminación definitiva toma FOR UPDATE sobre su propia fila, por lo que:</p>
      * <ul>
      *   <li>si la cita gana, la eliminación espera, ve la cita ya confirmada y se rechaza con 409;</li>
      *   <li>si la eliminación gana, aquí la fila ya no existe y se lanza la excepción funcional de "no
@@ -419,16 +427,25 @@ public class AppointmentServiceImpl implements AppointmentService {
      * filas hijas que ninguna creación bloquea), de modo que no puede cerrar un ciclo con este orden. No
      * cambia ninguna regla de reserva: mismas excepciones y mismos mensajes que las lecturas posteriores.
      */
-    private void lockReferencedRecordsForShare(Long businessId, CreateAppointmentRequest request) {
+    private void lockReferencedRecords(Long businessId, CreateAppointmentRequest request) {
         customerRepository.findByIdAndBusinessIdForShare(request.getCustomerId(), businessId)
                 .orElseThrow(() -> new CustomerNotFoundException(
                         "Cliente no encontrado con id " + request.getCustomerId()));
-        employeeRepository.findByIdAndBusinessIdForShare(request.getEmployeeId(), businessId)
-                .orElseThrow(() -> new ResourceNotFoundException(
-                        "Empleado no encontrado con id " + request.getEmployeeId()));
+        lockEmployeeForBooking(businessId, request.getEmployeeId());
         serviceRepository.findByIdAndBusinessIdForShare(request.getServiceId(), businessId)
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Servicio no encontrado con id " + request.getServiceId()));
+    }
+
+    /**
+     * Serializa las operaciones que ocupan horarios de un empleado (crear y reprogramar): la segunda
+     * espera el commit de la primera y su comprobación de superposición ya la ve. Quien reprograma
+     * bloquea antes la fila de la cita; ese orden (cita, empleado) es el mismo desde el panel y desde
+     * el bot, así que no puede formarse un ciclo.
+     */
+    private void lockEmployeeForBooking(Long businessId, Long employeeId) {
+        employeeRepository.findByIdAndBusinessIdForUpdate(employeeId, businessId)
+                .orElseThrow(() -> new ResourceNotFoundException("Empleado no encontrado con id " + employeeId));
     }
 
     private Customer findOwnedCustomerOrThrow(Long customerId, Long businessId) {

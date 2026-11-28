@@ -476,6 +476,51 @@ class WhatsAppWebhookServiceImplTest {
     }
 
     @Test
+    void aSecondMessageOfTheSameCustomerWaitsUntilTheFirstIsAnswered() throws Exception {
+        when(inboundEventRepository.findByExternalMessageId(anyString())).thenReturn(Optional.empty());
+        when(businessRepository.findByWhatsappPhoneNumberIdAndActiveTrue("PHONE_ID_1"))
+                .thenReturn(Optional.of(business));
+        when(eventTracker.registerReceived(anyLong(), anyString(), anyString(), anyString()))
+                .thenReturn(existingEvent(300L));
+        java.util.concurrent.CountDownLatch firstProcessing = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch finishFirst = new java.util.concurrent.CountDownLatch(1);
+        java.util.List<String> processed = new java.util.concurrent.CopyOnWriteArrayList<>();
+        when(conversationService.processChannelConversation(anyLong(), anyString(), anyString()))
+                .thenAnswer(invocation -> {
+                    String text = invocation.getArgument(2);
+                    processed.add("inicio " + text);
+                    if (text.equals("primero")) {
+                        firstProcessing.countDown();
+                        finishFirst.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                    }
+                    processed.add("fin " + text);
+                    return new ConversationResponse("ok", ConversationIntent.UNKNOWN, 1.0, null);
+                });
+
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var first = pool.submit(() -> webhookService.processWebhook(
+                    textMessagePayload("wamid.A", "595981000000", "primero")));
+            org.assertj.core.api.Assertions.assertThat(
+                    firstProcessing.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            var second = pool.submit(() -> webhookService.processWebhook(
+                    textMessagePayload("wamid.B", "595981000000", "segundo")));
+            org.assertj.core.api.Assertions.assertThatThrownBy(
+                            () -> second.get(300, java.util.concurrent.TimeUnit.MILLISECONDS))
+                    .isInstanceOf(java.util.concurrent.TimeoutException.class);
+
+            finishFirst.countDown();
+            first.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            second.get(5, java.util.concurrent.TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        org.assertj.core.api.Assertions.assertThat(processed)
+                .containsExactly("inicio primero", "fin primero", "inicio segundo", "fin segundo");
+    }
+
+    @Test
     void verifyWebhookAcceptsCorrectModeAndToken() {
         org.assertj.core.api.Assertions.assertThat(
                 webhookService.verifyWebhook("subscribe", "expected-verify-token")).isTrue();

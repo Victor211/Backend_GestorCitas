@@ -276,6 +276,11 @@ duplicado nunca vuelve a llegar a `ConversationService`, así que una confirmaci
 producir dos citas por esa vía. Si dos entregas del mismo mensaje llegan a la vez, la restricción única
 deja pasar solo a una y la otra se ignora.
 
+**Concurrencia.** Los mensajes de un mismo cliente se procesan de a uno (`PerKeyLock`, en memoria: vale
+para una sola instancia del backend). Crear o reprogramar una cita bloquea en exclusiva al empleado
+hasta el commit, así que dos operaciones simultáneas no pueden ocupar el mismo horario; la segunda
+recibe el rechazo por superposición.
+
 **Fallos y mensajes que no son texto.** Si el procesamiento falla (ej. OpenAI no responde), el cliente
 recibe un aviso para que vuelva a intentarlo y el evento queda `FAILED`; no se envía si lo que falló fue
 el propio envío, ni si la cita ya se había creado o modificado (en ese caso recibe la confirmación).

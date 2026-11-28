@@ -22,19 +22,14 @@ public interface EmployeeRepository extends JpaRepository<Employee, Long> {
 
     Optional<Employee> findByIdAndBusinessId(Long id, Long businessId);
 
-    /** Bloqueo de escritura en cualquier estado; ver {@code ServiceRepository#findByIdAndBusinessIdForUpdate}. */
+    /**
+     * Bloqueo de escritura en cualquier estado. Lo usan la creación y reprogramación de citas (para que
+     * dos operaciones no tomen el mismo horario) y la eliminación definitiva del empleado. Requiere
+     * transacción de escritura.
+     */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT e FROM Employee e WHERE e.id = :id AND e.business.id = :businessId")
     Optional<Employee> findByIdAndBusinessIdForUpdate(@Param("id") Long id, @Param("businessId") Long businessId);
-
-    /**
-     * Bloqueo compartido (FOR SHARE) en cualquier estado, para la creación de citas: impide que una
-     * eliminación definitiva (FOR UPDATE) confirme mientras la cita se inserta. Compatible con otros FOR
-     * SHARE. Requiere transacción de escritura.
-     */
-    @Lock(LockModeType.PESSIMISTIC_READ)
-    @Query("SELECT e FROM Employee e WHERE e.id = :id AND e.business.id = :businessId")
-    Optional<Employee> findByIdAndBusinessIdForShare(@Param("id") Long id, @Param("businessId") Long businessId);
 
     /** True si el servicio está asignado a cualquier empleado del negocio, activo o inactivo. */
     @Query("""

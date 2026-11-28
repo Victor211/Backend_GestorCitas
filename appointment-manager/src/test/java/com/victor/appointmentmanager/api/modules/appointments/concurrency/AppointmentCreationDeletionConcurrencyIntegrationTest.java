@@ -2,8 +2,11 @@ package com.victor.appointmentmanager.api.modules.appointments.concurrency;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.victor.appointmentmanager.api.common.exception.BusinessException;
 import com.victor.appointmentmanager.api.common.exception.ResourceNotFoundException;
 import com.victor.appointmentmanager.api.modules.appointments.dto.request.CreateAppointmentRequest;
+import com.victor.appointmentmanager.api.modules.appointments.dto.request.RescheduleAppointmentRequest;
+import com.victor.appointmentmanager.api.modules.appointments.repository.AppointmentRepository;
 import com.victor.appointmentmanager.api.modules.appointments.service.AppointmentService;
 import com.victor.appointmentmanager.api.modules.auth.dto.request.RegisterRequest;
 import com.victor.appointmentmanager.api.modules.customers.dto.request.CreateCustomerRequest;
@@ -241,7 +244,7 @@ class AppointmentCreationDeletionConcurrencyIntegrationTest {
         World w = world();
         CountDownLatch creationHoldsLock = new CountDownLatch(1);
         CountDownLatch letCreationCommit = new CountDownLatch(1);
-        pauseOnce(EmployeeRepository.class, SHARE, w.employeeId, creationHoldsLock, letCreationCommit);
+        pauseOnce(EmployeeRepository.class, UPDATE, w.employeeId, creationHoldsLock, letCreationCommit);
 
         Future<Object> creation = pool.submit(() -> appointmentService.create(businessId, request(w, 0)));
         await(creationHoldsLock);
@@ -276,6 +279,122 @@ class AppointmentCreationDeletionConcurrencyIntegrationTest {
         assertThat(count("services", w.serviceId)).isEqualTo(1);
         assertThat(appointmentsOfCustomer(w.customerId)).isEqualTo(1);
         assertNoOrphans();
+    }
+
+    // ============ Doble reserva: dos operaciones sobre el mismo horario ============
+
+    /** La segunda creación espera a la primera y, al revalidar, ve el horario ya ocupado. */
+    @Test
+    void twoSimultaneousCreationsOfTheSameSlotCreateOnlyOneAppointment() throws Exception {
+        World w = world();
+        CountDownLatch firstCheckedTheSlot = new CountDownLatch(1);
+        CountDownLatch letFirstCommit = new CountDownLatch(1);
+        pauseAfterOverlapCheck(firstCheckedTheSlot, letFirstCommit);
+
+        Future<Object> first = pool.submit(() -> appointmentService.create(businessId, request(w, 0)));
+        await(firstCheckedTheSlot);
+        Future<Object> second = pool.submit(() -> appointmentService.create(businessId, request(w, 0)));
+
+        assertStillBlocked(second);
+        letFirstCommit.countDown();
+
+        assertThat(failureOf(first)).isNull();
+        assertThat(failureOf(second)).isInstanceOf(BusinessException.class).hasMessageContaining("superpone");
+        assertThat(appointmentsOfCustomer(w.customerId)).isEqualTo(1);
+    }
+
+    /** Reprogramación del bot y creación apuntando al mismo horario libre. */
+    @Test
+    void aRescheduleAndACreationCannotTakeTheSameSlot() throws Exception {
+        World w = world();
+        long appointmentId = appointmentService.create(businessId, request(w, 0)).getId();
+        Instant target = request(w, 4).getStartAt();
+        CountDownLatch rescheduleCheckedTheSlot = new CountDownLatch(1);
+        CountDownLatch letRescheduleCommit = new CountDownLatch(1);
+        pauseAfterOverlapCheck(rescheduleCheckedTheSlot, letRescheduleCommit);
+
+        Future<Object> reschedule = pool.submit(() -> appointmentService.rescheduleForCustomer(
+                businessId, w.customerId, appointmentId, target));
+        await(rescheduleCheckedTheSlot);
+        Future<Object> creation = pool.submit(() -> appointmentService.create(businessId, request(w, 4)));
+
+        assertStillBlocked(creation);
+        letRescheduleCommit.countDown();
+
+        assertThat(failureOf(reschedule)).isNull();
+        assertThat(failureOf(creation)).isInstanceOf(BusinessException.class).hasMessageContaining("superpone");
+        assertThat(appointmentsOfCustomer(w.customerId)).isEqualTo(1);
+    }
+
+    /** Dos citas distintas movidas a la vez (una desde el panel) al mismo horario. */
+    @Test
+    void twoReschedulesCannotTakeTheSameSlot() throws Exception {
+        World w = world();
+        long firstId = appointmentService.create(businessId, request(w, 0)).getId();
+        long secondId = appointmentService.create(businessId, request(w, 1)).getId();
+        Instant target = request(w, 4).getStartAt();
+        CountDownLatch firstCheckedTheSlot = new CountDownLatch(1);
+        CountDownLatch letFirstCommit = new CountDownLatch(1);
+        pauseAfterOverlapCheck(firstCheckedTheSlot, letFirstCommit);
+
+        Future<Object> byBot = pool.submit(() -> appointmentService.rescheduleForCustomer(
+                businessId, w.customerId, firstId, target));
+        await(firstCheckedTheSlot);
+        Future<Object> byPanel = pool.submit(() -> appointmentService.reschedule(
+                businessId, secondId, rescheduleTo(target)));
+
+        assertStillBlocked(byPanel);
+        letFirstCommit.countDown();
+
+        assertThat(failureOf(byBot)).isNull();
+        assertThat(failureOf(byPanel)).isInstanceOf(BusinessException.class).hasMessageContaining("superpone");
+    }
+
+    /** El panel y el bot sobre la MISMA cita se serializan sin bloquearse mutuamente. */
+    @Test
+    void thePanelAndTheBotReschedulingTheSameAppointmentNeverDeadlock() throws Exception {
+        World w = world();
+        long appointmentId = appointmentService.create(businessId, request(w, 0)).getId();
+        CountDownLatch botCheckedTheSlot = new CountDownLatch(1);
+        CountDownLatch letBotCommit = new CountDownLatch(1);
+        pauseAfterOverlapCheck(botCheckedTheSlot, letBotCommit);
+
+        Future<Object> byBot = pool.submit(() -> appointmentService.rescheduleForCustomer(
+                businessId, w.customerId, appointmentId, request(w, 4).getStartAt()));
+        await(botCheckedTheSlot);
+        Future<Object> byPanel = pool.submit(() -> appointmentService.reschedule(
+                businessId, appointmentId, rescheduleTo(request(w, 6).getStartAt())));
+
+        assertStillBlocked(byPanel);
+        letBotCommit.countDown();
+
+        assertThat(failureOf(byBot)).isNull();
+        assertThat(failureOf(byPanel)).isNull();
+        assertThat(appointmentsOfCustomer(w.customerId)).isEqualTo(1);
+    }
+
+    private static RescheduleAppointmentRequest rescheduleTo(Instant startAt) {
+        RescheduleAppointmentRequest request = new RescheduleAppointmentRequest();
+        request.setStartAt(startAt);
+        return request;
+    }
+
+    /** Pausa la primera operación justo después de comprobar que el horario está libre, sin haber confirmado. */
+    private void pauseAfterOverlapCheck(CountDownLatch reached, CountDownLatch release) {
+        AtomicBoolean first = new AtomicBoolean(true);
+        LockHook.current = (call) -> {
+            if (call.repository == AppointmentRepository.class && call.method.equals("existsOverlapping")
+                    && first.getAndSet(false)) {
+                reached.countDown();
+                try {
+                    if (!release.await(WAIT_SECONDS, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("la prueba no liberó el latch");
+                    }
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
     }
 
     // ============ Secuenciales: eliminado antes, otro negocio, inactivos, historial ============
@@ -487,7 +606,7 @@ class AppointmentCreationDeletionConcurrencyIntegrationTest {
                 @Override
                 public Object postProcessAfterInitialization(Object bean, String beanName) {
                     for (Class<?> type : List.of(CustomerRepository.class, EmployeeRepository.class,
-                            ServiceRepository.class)) {
+                            ServiceRepository.class, AppointmentRepository.class)) {
                         if (type.isInstance(bean)) {
                             return wrap(bean, type);
                         }
