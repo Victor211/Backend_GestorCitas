@@ -271,12 +271,62 @@ class WhatsAppWebhookServiceImplTest {
         verify(whatsAppClient).sendTextMessage(eq("PHONE_ID_1"), eq("595981000000"),
                 eq("Por el momento solo puedo procesar mensajes de texto."));
         verify(eventTracker).markProcessed(101L);
-        // El tipo no soportado (imagen) nunca se guarda como INBOUND: ConversationMessage.messageType
-        // solo admite TEXT en este MVP. El aviso de "no puedo procesar" sí es un mensaje de texto
-        // real que el cliente recibió, así que se guarda como OUTBOUND.
-        verify(conversationMessageService, never()).recordInbound(any(), any(), any(), any());
+        // ConversationMessage.messageType solo admite TEXT: la imagen se registra con una marca de
+        // texto. El aviso de "no puedo procesar" se guarda como OUTBOUND.
+        verify(conversationMessageService).recordInbound(1L, "595981000000", "wamid.MSG4", "[imagen]");
         verify(conversationMessageService).recordOutbound(eq(1L), eq("595981000000"), isNull(),
                 eq("Por el momento solo puedo procesar mensajes de texto."));
+    }
+
+    @Test
+    void nonTextMessageInHumanModeIsRecordedButNeverAnswered() {
+        when(inboundEventRepository.findByExternalMessageId("wamid.HUMAN2")).thenReturn(Optional.empty());
+        when(businessRepository.findByWhatsappPhoneNumberIdAndActiveTrue("PHONE_ID_1"))
+                .thenReturn(Optional.of(business));
+        when(eventTracker.registerReceived(1L, "wamid.HUMAN2", "595981000000", "image"))
+                .thenReturn(existingEvent(203L));
+        when(conversationMessageService.recordInbound(1L, "595981000000", "wamid.HUMAN2", "[imagen]"))
+                .thenReturn(conversationWithMode(15L, ConversationMode.HUMAN));
+
+        webhookService.processWebhook(nonTextMessagePayload("wamid.HUMAN2", "595981000000"));
+
+        verify(whatsAppClient, never()).sendTextMessage(any(), any(), any());
+        verify(conversationService, never()).processChannelConversation(anyLong(), anyString(), anyString());
+        verify(eventTracker).markProcessed(203L);
+    }
+
+    @Test
+    void simultaneousDeliveryOfTheSameMessageIsIgnored() {
+        when(inboundEventRepository.findByExternalMessageId("wamid.RACE"))
+                .thenReturn(Optional.empty(), Optional.of(existingEvent(9L)));
+        when(businessRepository.findByWhatsappPhoneNumberIdAndActiveTrue("PHONE_ID_1"))
+                .thenReturn(Optional.of(business));
+        when(eventTracker.registerReceived(1L, "wamid.RACE", "595981000000", "text"))
+                .thenThrow(new org.springframework.dao.DataIntegrityViolationException("duplicado"));
+
+        assertThatCode(() -> webhookService.processWebhook(
+                textMessagePayload("wamid.RACE", "595981000000", "Hola"))).doesNotThrowAnyException();
+
+        verify(conversationService, never()).processChannelConversation(anyLong(), anyString(), anyString());
+        verify(whatsAppClient, never()).sendTextMessage(any(), any(), any());
+    }
+
+    @Test
+    void failureToNotifyTheCustomerStillMarksTheEventFailed() {
+        when(inboundEventRepository.findByExternalMessageId("wamid.MSG8")).thenReturn(Optional.empty());
+        when(businessRepository.findByWhatsappPhoneNumberIdAndActiveTrue("PHONE_ID_1"))
+                .thenReturn(Optional.of(business));
+        when(eventTracker.registerReceived(1L, "wamid.MSG8", "595981000000", "text"))
+                .thenReturn(existingEvent(105L));
+        when(conversationService.processChannelConversation(anyLong(), anyString(), anyString()))
+                .thenThrow(new RuntimeException("fallo interno de IA"));
+        when(whatsAppClient.sendTextMessage(any(), any(), any()))
+                .thenThrow(new WhatsAppApiException("No se pudo enviar el mensaje"));
+
+        webhookService.processWebhook(textMessagePayload("wamid.MSG8", "595981000000", "Hola"));
+
+        // El error que queda registrado es el original, no el del aviso.
+        verify(eventTracker).markFailed(105L, "fallo interno de IA");
     }
 
     @Test
@@ -293,11 +343,13 @@ class WhatsAppWebhookServiceImplTest {
 
         verify(eventTracker).markFailed(eq(102L), anyString());
         verify(eventTracker, never()).markProcessed(any());
-        verify(whatsAppClient, never()).sendTextMessage(any(), any(), any());
+        // El cliente recibe un aviso en vez de quedarse sin respuesta, y ese aviso queda en el historial.
+        verify(whatsAppClient).sendTextMessage(eq("PHONE_ID_1"), eq("595981000000"),
+                org.mockito.ArgumentMatchers.startsWith("Disculpá, tuve un problema"));
         // El INBOUND se guarda ANTES de invocar al bot, así que sobrevive aunque el bot falle.
         verify(conversationMessageService).recordInbound(1L, "595981000000", "wamid.MSG5", "Hola");
-        // Nunca se llegó al punto de enviar una respuesta: no debe registrarse ningún OUTBOUND.
-        verify(conversationMessageService, never()).recordOutbound(any(), any(), any(), any());
+        verify(conversationMessageService).recordOutbound(eq(1L), eq("595981000000"), isNull(),
+                org.mockito.ArgumentMatchers.startsWith("Disculpá, tuve un problema"));
     }
 
     @Test
@@ -319,6 +371,8 @@ class WhatsAppWebhookServiceImplTest {
 
         verify(eventTracker).markFailed(eq(103L), anyString());
         verify(eventTracker, never()).markProcessed(any());
+        // Si lo que falla es el envío, no se intenta un segundo mensaje.
+        verify(whatsAppClient, org.mockito.Mockito.times(1)).sendTextMessage(any(), any(), any());
         // El envío nunca llegó a completarse (Cloud API rechazó el mensaje): no hay nada que
         // guardar como OUTBOUND.
         verify(conversationMessageService, never()).recordOutbound(any(), any(), any(), any());

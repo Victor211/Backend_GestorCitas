@@ -211,8 +211,26 @@ public class ConversationServiceImpl implements ConversationService {
                 ? handleResetCommand(business, customerPhone, state)
                 : route(business, message, state);
 
-        conversationStateStore.save(state);
+        saveState(state, response);
         return response;
+    }
+
+    /**
+     * Si ya se creó o modificó una cita, un fallo al guardar el estado no puede ocultarlo: el cliente
+     * recibe igual la confirmación, en vez de un aviso de error que lo haría repetir la operación.
+     */
+    private void saveState(ConversationState state, ConversationResponse response) {
+        try {
+            conversationStateStore.save(state);
+        } catch (RuntimeException ex) {
+            if (response.getAppointmentId() == null) {
+                throw ex;
+            }
+            log.error("No se pudo guardar el estado tras operar sobre una cita. businessId={}, appointmentId={}, "
+                            + "exceptionType={}, exceptionMessage={}",
+                    state.getBusinessId(), response.getAppointmentId(), ex.getClass().getSimpleName(),
+                    ex.getMessage());
+        }
     }
 
     // ---------------------------------------------------------------------------------------

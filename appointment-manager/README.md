@@ -273,7 +273,14 @@ que el horario propuesto sigue libre. Si ya no está disponible, se responde bre
 **Idempotencia de WhatsApp.** La deduplicación por `external_message_id` en
 `WhatsAppWebhookServiceImpl`/`whatsapp_inbound_events` ya existía y no se modificó: un evento de webhook
 duplicado nunca vuelve a llegar a `ConversationService`, así que una confirmación duplicada no puede
-producir dos citas por esa vía.
+producir dos citas por esa vía. Si dos entregas del mismo mensaje llegan a la vez, la restricción única
+deja pasar solo a una y la otra se ignora.
+
+**Fallos y mensajes que no son texto.** Si el procesamiento falla (ej. OpenAI no responde), el cliente
+recibe un aviso para que vuelva a intentarlo y el evento queda `FAILED`; no se envía si lo que falló fue
+el propio envío, ni si la cita ya se había creado o modificado (en ese caso recibe la confirmación).
+Audios, imágenes y demás tipos se registran en el historial con una marca de texto (ej. `[audio]`); el
+bot responde que solo procesa texto únicamente en modo BOT.
 
 **Formato de moneda y estilo.** Todos los importes que ve el cliente (listado de servicios, contexto que
 recibe la IA) se formatean con `GuaraniAmountFormatter` (`Gs. 65.000`, punto como separador de miles, sin

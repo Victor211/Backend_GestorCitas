@@ -3286,6 +3286,39 @@ class ConversationServiceImplTest {
         assertThat(state.getPendingOperationNewStartAt()).isNull();
     }
 
+    // ---------------------------------------------------------------------------------------
+    // Fallo al guardar el estado
+    // ---------------------------------------------------------------------------------------
+
+    @Test
+    void aConfirmedBookingIsStillAnsweredIfSavingTheStateFails() {
+        String phone = "+595981970001";
+        proposeCorteTomorrowAt14(phone);
+        AppointmentResponse created = new AppointmentResponse();
+        created.setId(990L);
+        created.setServiceName("Corte");
+        created.setEmployeeName("Juan Gómez");
+        created.setCustomerName("Cristian");
+        created.setStartAt(tomorrowAt(14));
+        when(appointmentService.create(eq(1L), any())).thenReturn(created);
+        when(conversationStateRepository.save(any())).thenThrow(new IllegalStateException("db down"));
+
+        ConversationResponse reply = say(phone, "sí");
+
+        assertThat(reply.getAppointmentId()).isEqualTo(990L);
+        assertThat(reply.getReply()).contains("quedó confirmado");
+    }
+
+    @Test
+    void aFailureToSaveTheStateWithoutAnyAppointmentIsPropagated() {
+        String phone = "+595981970002";
+        proposeCorteTomorrowAt14(phone);
+        when(conversationStateRepository.save(any())).thenThrow(new IllegalStateException("db down"));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> say(phone, "no"))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
     private LocalDate tomorrow() {
         return LocalDate.now(ASUNCION).plusDays(1);
     }

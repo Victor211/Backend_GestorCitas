@@ -22,6 +22,7 @@ import com.victor.appointmentmanager.api.shared.entity.Business;
 import com.victor.appointmentmanager.api.shared.repository.BusinessRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -36,6 +37,9 @@ public class WhatsAppWebhookServiceImpl implements WhatsAppWebhookService {
     private static final String TEXT_MESSAGE_TYPE = "text";
     private static final String UNSUPPORTED_MESSAGE_REPLY =
             "Por el momento solo puedo procesar mensajes de texto.";
+    private static final String PROCESSING_FAILURE_REPLY =
+            "Disculpá, tuve un problema y no pude procesar tu mensaje. "
+                    + "Probá enviarlo de nuevo en unos minutos.";
     private static final int MAX_ERROR_MESSAGE_LENGTH = 500;
     private static final int VISIBLE_PHONE_SUFFIX_LENGTH = 3;
 
@@ -144,8 +148,20 @@ public class WhatsAppWebhookServiceImpl implements WhatsAppWebhookService {
         }
 
         String eventType = message.getType() != null ? message.getType() : "unknown";
-        WhatsAppInboundEvent event = eventTracker.registerReceived(
-                business.get().getId(), message.getId(), message.getFrom(), eventType);
+        WhatsAppInboundEvent event;
+        try {
+            event = eventTracker.registerReceived(
+                    business.get().getId(), message.getId(), message.getFrom(), eventType);
+        } catch (DataIntegrityViolationException ex) {
+            // Dos entregas simultáneas del mismo mensaje superan juntas la comprobación de arriba; la
+            // restricción única deja pasar solo a una. Cualquier otra violación se propaga.
+            if (inboundEventRepository.findByExternalMessageId(message.getId()).isEmpty()) {
+                throw ex;
+            }
+            log.debug("Mensaje de WhatsApp duplicado (entrega simultánea), se ignora. externalMessageId={}",
+                    message.getId());
+            return;
+        }
 
         try {
             handleMessage(business.get(), message);
@@ -163,15 +179,12 @@ public class WhatsAppWebhookServiceImpl implements WhatsAppWebhookService {
     }
 
     private void handleMessage(Business business, WhatsAppInboundMessage message) {
-        if (!TEXT_MESSAGE_TYPE.equals(message.getType()) || message.getText() == null
-                || message.getText().getBody() == null || message.getText().getBody().isBlank()) {
-            sendReply(business, message.getFrom(), UNSUPPORTED_MESSAGE_REPLY);
-            return;
-        }
-
-        String inboundText = message.getText().getBody();
-        // Se guarda el texto EXACTO recibido antes de que el bot lo procese: el historial debe
-        // reflejar lo que el cliente escribió incluso si el procesamiento posterior falla.
+        boolean isText = TEXT_MESSAGE_TYPE.equals(message.getType()) && message.getText() != null
+                && message.getText().getBody() != null && !message.getText().getBody().isBlank();
+        String inboundText = isText ? message.getText().getBody() : unsupportedPlaceholder(message.getType());
+        // Se guarda el texto EXACTO recibido (o una marca del tipo de mensaje, si no es texto) antes
+        // de que el bot lo procese: el historial debe reflejar lo que el cliente envió incluso si el
+        // procesamiento posterior falla.
         Conversation conversation = recordInboundHistory(business.getId(), message.getFrom(), message.getId(),
                 inboundText);
 
@@ -186,8 +199,21 @@ public class WhatsAppWebhookServiceImpl implements WhatsAppWebhookService {
             return;
         }
 
-        ConversationResponse response = conversationService.processChannelConversation(
-                business.getId(), message.getFrom(), inboundText);
+        if (!isText) {
+            sendReply(business, message.getFrom(), UNSUPPORTED_MESSAGE_REPLY);
+            return;
+        }
+
+        ConversationResponse response;
+        try {
+            response = conversationService.processChannelConversation(
+                    business.getId(), message.getFrom(), inboundText);
+        } catch (RuntimeException ex) {
+            // El cliente no debe quedarse sin respuesta. Solo se avisa cuando falló el procesamiento:
+            // si lo que falla es el envío de la respuesta (más abajo), no se intenta otro mensaje.
+            sendProcessingFailureReply(business, message.getFrom());
+            throw ex;
+        }
 
         if (response == null || response.getReply() == null || response.getReply().isBlank()) {
             log.warn("ConversationService devolvió una respuesta vacía. businessId={}", business.getId());
@@ -196,6 +222,31 @@ public class WhatsAppWebhookServiceImpl implements WhatsAppWebhookService {
 
         log.info("Intención detectada: {}", response.getIntent());
         sendReply(business, message.getFrom(), response.getReply());
+    }
+
+    /** Aviso de cortesía; si tampoco se puede enviar, se registra y se conserva el error original. */
+    private void sendProcessingFailureReply(Business business, String recipientPhone) {
+        try {
+            sendReply(business, recipientPhone, PROCESSING_FAILURE_REPLY);
+        } catch (RuntimeException ex) {
+            log.error("No se pudo avisar al cliente del fallo. businessId={}, senderPhone={}, error={}",
+                    business.getId(), maskPhone(recipientPhone), ex.getMessage());
+        }
+    }
+
+    /** El historial solo admite texto: los demás mensajes se registran con una marca de su tipo. */
+    private static String unsupportedPlaceholder(String type) {
+        return switch (type == null ? "" : type) {
+            case "audio" -> "[audio]";
+            case "image" -> "[imagen]";
+            case "video" -> "[video]";
+            case "document" -> "[documento]";
+            case "sticker" -> "[sticker]";
+            case "location" -> "[ubicación]";
+            case "contacts" -> "[contacto]";
+            case "reaction" -> "[reacción]";
+            default -> "[mensaje no compatible]";
+        };
     }
 
     private void sendReply(Business business, String recipientPhone, String replyText) {
