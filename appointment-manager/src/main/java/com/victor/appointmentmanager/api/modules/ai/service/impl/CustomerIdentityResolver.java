@@ -1,6 +1,7 @@
 package com.victor.appointmentmanager.api.modules.ai.service.impl;
 
 import com.victor.appointmentmanager.api.modules.customers.entity.Customer;
+import com.victor.appointmentmanager.api.modules.customers.repository.CustomerPhoneSearch;
 import com.victor.appointmentmanager.api.modules.customers.repository.CustomerRepository;
 import com.victor.appointmentmanager.api.shared.entity.Business;
 import lombok.RequiredArgsConstructor;
@@ -52,7 +53,10 @@ public class CustomerIdentityResolver {
     private final CustomerRepository customerRepository;
 
     public Optional<Customer> findActive(Long businessId, String phone) {
-        return customerRepository.findByBusinessIdAndPhoneAndActiveTrue(businessId, phone);
+        return customerRepository.findByBusinessIdAndPhoneAndActiveTrue(businessId, phone)
+                .or(() -> CustomerPhoneSearch.equivalents(customerRepository, businessId, phone).stream()
+                        .filter(customer -> Boolean.TRUE.equals(customer.getActive()))
+                        .findFirst());
     }
 
     /**
@@ -91,7 +95,13 @@ public class CustomerIdentityResolver {
     public Customer createFromName(Business business, String phone, String rawNameText) {
         String[] parts = splitName(stripLeadIn(rawNameText));
 
+        // Un cliente guardado con otra escritura del mismo número se reutiliza (y queda con la que
+        // entrega WhatsApp) en vez de duplicarse; se bloquea igual que en la coincidencia exacta.
         Customer customer = customerRepository.findByBusinessIdAndPhone(business.getId(), phone)
+                .or(() -> CustomerPhoneSearch.equivalents(customerRepository, business.getId(), phone).stream()
+                        .findFirst()
+                        .flatMap(match -> customerRepository.findByIdAndBusinessIdForUpdate(
+                                match.getId(), business.getId())))
                 .orElseGet(Customer::new);
         customer.setBusiness(business);
         customer.setPhone(phone);

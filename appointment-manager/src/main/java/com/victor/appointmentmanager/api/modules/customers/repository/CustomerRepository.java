@@ -9,6 +9,8 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 
 public interface CustomerRepository extends JpaRepository<Customer, Long> {
@@ -49,6 +51,25 @@ public interface CustomerRepository extends JpaRepository<Customer, Long> {
     Optional<Customer> findByIdAndBusinessIdForShare(@Param("id") Long id, @Param("businessId") Long businessId);
 
     boolean existsByBusinessIdAndPhone(Long businessId, String phone);
+
+    /**
+     * Clientes (en cualquier estado) cuyo teléfono guardado, sin separadores, es una escritura
+     * equivalente: {@code anyBusiness} vale siempre y {@code paraguayOnly} solo si el negocio es de
+     * Paraguay (ver {@code PhoneNumbers}). Activos primero y, entre ellos, el más antiguo.
+     */
+    @Query("""
+            SELECT c FROM Customer c
+            WHERE c.business.id = :businessId
+              AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(c.phone,
+                       ' ', ''), '+', ''), '-', ''), '(', ''), ')', ''), '.', '') IN :anyBusiness
+                   OR (c.business.timezone = 'America/Asuncion'
+                       AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(c.phone,
+                           ' ', ''), '+', ''), '-', ''), '(', ''), ')', ''), '.', '') IN :paraguayOnly))
+            ORDER BY c.active DESC, c.id ASC
+            """)
+    List<Customer> findByEquivalentPhone(@Param("businessId") Long businessId,
+                                         @Param("anyBusiness") Collection<String> anyBusiness,
+                                         @Param("paraguayOnly") Collection<String> paraguayOnly);
 
     @Query("""
             SELECT c FROM Customer c

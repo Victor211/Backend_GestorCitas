@@ -3319,6 +3319,83 @@ class ConversationServiceImplTest {
                 .isInstanceOf(IllegalStateException.class);
     }
 
+    // ---------------------------------------------------------------------------------------
+    // Nombres parecidos de profesionales y servicios
+    // ---------------------------------------------------------------------------------------
+
+    private static String aiEmployee(String name) {
+        return "INTENT: BOOK_APPOINTMENT\nEMPLOYEE_NAME: " + name + "\nCONFIDENCE: 0.9\nREPLY: no importa";
+    }
+
+    @Test
+    void twoProfessionalsWithTheSameFirstNameMakeTheBotAskWhichOne() {
+        String phone = "+595981980001";
+        Employee perez = employee(3L, "Juan", "Pérez", corteService());
+        Employee gomez = employee(5L, "Juan", "Gómez", corteService());
+        startCorteTomorrow(phone, perez, gomez);
+        lenientAi("a las 15 con Juan", "INTENT: BOOK_APPOINTMENT\nEMPLOYEE_NAME: Juan\n"
+                + "START_AT: mañana a las 15\nCONFIDENCE: 0.9\nREPLY: no importa");
+        lenientAi("con Juan Gomez", aiEmployee("Juan Gomez"));
+
+        ConversationResponse question = say(phone, "a las 15 con Juan");
+
+        ConversationState state = statesByKey.get(key(1L, phone));
+        assertThat(question.getReply()).contains("Juan Pérez y Juan Gómez").contains("¿Con cuál preferís?")
+                .contains("Por ejemplo: \"con Juan Pérez\"");
+        assertThat(state.getPendingEmployeeId()).isNull();
+        assertThat(state.getPendingStartAt()).isEqualTo(tomorrowAt(15));
+
+        ConversationResponse proposal = say(phone, "con Juan Gomez");
+
+        assertThat(state.getPendingEmployeeId()).isEqualTo(5L);
+        assertThat(proposal.getReply()).contains("Juan Gómez").contains("15:00").contains("¿Confirmás?");
+    }
+
+    @Test
+    void aSimilarNameIsNeverAssignedToAnotherProfessional() {
+        String phone = "+595981980002";
+        startCorteTomorrow(phone, employee(3L, "Juan", "Gómez", corteService()));
+        lenientAi("con Juana", aiEmployee("Juana"));
+
+        assertThat(say(phone, "con Juana").getReply()).contains("No encontré a ese profesional");
+        assertThat(statesByKey.get(key(1L, phone)).getPendingEmployeeId()).isNull();
+    }
+
+    @Test
+    void aPartialServiceNameMatchingSeveralShowsThemToChooseByNumber() {
+        String phone = "+595981980003";
+        existingCustomer(phone, "Cristian");
+        Service barba = service(7L, "Corte + Barba", new BigDecimal("45000"));
+        Service premium = service(8L, "Corte Premium", new BigDecimal("80000"));
+        when(serviceRepository.findByBusinessIdAndNameContainingIgnoreCaseAndActiveTrue(
+                eq(1L), eq("cort"), any(Pageable.class))).thenReturn(new PageImpl<>(List.of(premium, barba)));
+        when(serviceRepository.findByIdAndBusinessIdAndActiveTrue(8L, 1L)).thenReturn(Optional.of(premium));
+        lenientAi("quiero un cort", "INTENT: BOOK_APPOINTMENT\nSERVICE_NAME: cort\nCONFIDENCE: 0.9\nREPLY: no");
+
+        ConversationResponse question = say(phone, "quiero un cort");
+
+        assertThat(question.getReply()).contains("Hay varios servicios que coinciden")
+                .contains("1. Corte + Barba").contains("2. Corte Premium");
+        say(phone, "2");
+        assertThat(statesByKey.get(key(1L, phone)).getPendingServiceId()).isEqualTo(8L);
+    }
+
+    @Test
+    void theExactServiceNameWinsOverLongerOnes() {
+        String phone = "+595981980004";
+        existingCustomer(phone, "Cristian");
+        Service corte = corteService();
+        Service barba = service(7L, "Corte + Barba", new BigDecimal("45000"));
+        when(serviceRepository.findByBusinessIdAndNameContainingIgnoreCaseAndActiveTrue(
+                eq(1L), eq("corte"), any(Pageable.class))).thenReturn(new PageImpl<>(List.of(barba, corte)));
+        lenient().when(serviceRepository.findByIdAndBusinessIdAndActiveTrue(4L, 1L)).thenReturn(Optional.of(corte));
+        lenientAi("un corte porfa", "INTENT: BOOK_APPOINTMENT\nSERVICE_NAME: corte\nCONFIDENCE: 0.9\nREPLY: no");
+
+        say(phone, "un corte porfa");
+
+        assertThat(statesByKey.get(key(1L, phone)).getPendingServiceId()).isEqualTo(4L);
+    }
+
     private LocalDate tomorrow() {
         return LocalDate.now(ASUNCION).plusDays(1);
     }

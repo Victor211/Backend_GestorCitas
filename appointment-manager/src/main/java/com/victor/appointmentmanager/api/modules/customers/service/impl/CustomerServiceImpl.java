@@ -3,6 +3,7 @@ package com.victor.appointmentmanager.api.modules.customers.service.impl;
 import com.victor.appointmentmanager.api.common.exception.BusinessException;
 import com.victor.appointmentmanager.api.common.exception.ResourceNotFoundException;
 import com.victor.appointmentmanager.api.common.audit.PermanentDeletionAuditLogger;
+import com.victor.appointmentmanager.api.common.util.PhoneNumbers;
 import com.victor.appointmentmanager.api.modules.ai.repository.ConversationStateRepository;
 import com.victor.appointmentmanager.api.modules.appointments.repository.AppointmentRepository;
 import com.victor.appointmentmanager.api.modules.conversations.repository.ConversationMessageRepository;
@@ -13,6 +14,7 @@ import com.victor.appointmentmanager.api.modules.customers.dto.response.Customer
 import com.victor.appointmentmanager.api.modules.customers.entity.Customer;
 import com.victor.appointmentmanager.api.modules.customers.exception.CustomerNotFoundException;
 import com.victor.appointmentmanager.api.modules.customers.mapper.CustomerMapper;
+import com.victor.appointmentmanager.api.modules.customers.repository.CustomerPhoneSearch;
 import com.victor.appointmentmanager.api.modules.customers.repository.CustomerRepository;
 import com.victor.appointmentmanager.api.modules.customers.service.CustomerService;
 import com.victor.appointmentmanager.api.security.CurrentUserProvider;
@@ -44,10 +46,11 @@ public class CustomerServiceImpl implements CustomerService {
     public CustomerResponse create(CreateCustomerRequest request) {
         Long businessId = currentUserProvider.getCurrentBusinessId();
         Business business = findActiveBusinessOrThrow(businessId);
-        assertPhoneIsAvailable(businessId, request.getPhone());
+        assertPhoneIsAvailable(businessId, request.getPhone(), null);
 
         Customer customer = customerMapper.toEntity(request);
         customer.setBusiness(business);
+        customer.setPhone(PhoneNumbers.normalize(request.getPhone(), business.getTimezone()));
 
         Customer saved = customerRepository.save(customer);
         return customerMapper.toDto(saved);
@@ -58,11 +61,22 @@ public class CustomerServiceImpl implements CustomerService {
     public CustomerResponse update(Long id, UpdateCustomerRequest request) {
         Customer customer = findOwnedByIdOrThrow(id);
 
-        if (!customer.getPhone().equals(request.getPhone())) {
-            assertPhoneIsAvailable(customer.getBusiness().getId(), request.getPhone());
+        Long businessId = customer.getBusiness().getId();
+        String timezone = customer.getBusiness().getTimezone();
+        String currentPhone = customer.getPhone();
+        String newPhone = PhoneNumbers.normalize(request.getPhone(), timezone);
+        boolean sameNumber = newPhone.equals(PhoneNumbers.normalize(currentPhone, timezone));
+        if (!sameNumber) {
+            assertPhoneIsAvailable(businessId, request.getPhone(), customer.getId());
+        } else if (!newPhone.equals(currentPhone)
+                && customerRepository.existsByBusinessIdAndPhone(businessId, newPhone)) {
+            // Duplicado anterior a la unificación de formatos: otro cliente ya usa el formato único.
+            // Se conserva el actual para poder seguir editando este registro.
+            newPhone = currentPhone;
         }
 
         customerMapper.updateEntityFromRequest(request, customer);
+        customer.setPhone(newPhone);
 
         Customer updated = customerRepository.save(customer);
         return customerMapper.toDto(updated);
@@ -89,6 +103,9 @@ public class CustomerServiceImpl implements CustomerService {
         Long businessId = currentUserProvider.getCurrentBusinessId();
 
         Customer customer = customerRepository.findByBusinessIdAndPhoneAndActiveTrue(businessId, phone)
+                .or(() -> CustomerPhoneSearch.equivalents(customerRepository, businessId, phone).stream()
+                        .filter(match -> Boolean.TRUE.equals(match.getActive()))
+                        .findFirst())
                 .orElseThrow(() -> new CustomerNotFoundException(
                         "Cliente no encontrado con teléfono '" + phone + "' en el negocio " + businessId));
 
@@ -145,8 +162,11 @@ public class CustomerServiceImpl implements CustomerService {
                 .orElseThrow(() -> new ResourceNotFoundException("Negocio no encontrado con id " + businessId));
     }
 
-    private void assertPhoneIsAvailable(Long businessId, String phone) {
-        if (customerRepository.existsByBusinessIdAndPhone(businessId, phone)) {
+    /** Ningún otro cliente del negocio puede tener el mismo número, esté escrito como esté. */
+    private void assertPhoneIsAvailable(Long businessId, String phone, Long ownCustomerId) {
+        if (customerRepository.existsByBusinessIdAndPhone(businessId, phone)
+                || CustomerPhoneSearch.equivalents(customerRepository, businessId, phone).stream()
+                        .anyMatch(match -> !match.getId().equals(ownCustomerId))) {
             throw new BusinessException("Ya existe un cliente con el teléfono '" + phone + "' en este negocio");
         }
     }

@@ -208,6 +208,18 @@ public class ConversationReplyFormatter {
         return serviceList(services, "Esa opción no está disponible. Estos son nuestros servicios:");
     }
 
+    /** Catálogo acotado a los servicios que coinciden con lo que escribió el cliente. */
+    public String ambiguousServiceList(List<Service> services) {
+        return serviceList(services, "Hay varios servicios que coinciden:");
+    }
+
+    /** Varios profesionales coinciden con el nombre indicado. */
+    public String ambiguousEmployees(List<Employee> candidates) {
+        String names = joinWithAnd(candidates.stream().map(this::employeeDisplayName).toList());
+        return withExample("Hay más de un profesional con ese nombre: " + names + ". ¿Con cuál preferís?",
+                "\"con " + employeeDisplayName(candidates.get(0)) + "\"");
+    }
+
     private String serviceList(List<Service> services, String intro) {
         if (services.isEmpty()) {
             return NO_SERVICES_REPLY;

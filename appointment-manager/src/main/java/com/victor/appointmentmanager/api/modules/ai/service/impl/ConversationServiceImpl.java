@@ -43,7 +43,6 @@ import com.victor.appointmentmanager.api.shared.entity.Business;
 import com.victor.appointmentmanager.api.shared.repository.BusinessRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 
 import java.time.Instant;
@@ -51,12 +50,14 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -708,12 +709,14 @@ public class ConversationServiceImpl implements ConversationService {
             return whenNothingChanged.get();
         }
 
+        Instant proposedStartAt = state.getPendingStartAt();
         String mergeFailure = mergeParsedIntoDraft(state, business, parsed, message);
         if (mergeFailure != null) {
             // El cliente pidió un cambio que no se pudo aplicar: la propuesta anterior deja de estar
             // pendiente, para que un "sí" posterior no la reserve.
             state.setStage(ConversationStage.COLLECTING);
-            if (parsed.startAtText() != null) {
+            // Un horario nuevo que sí se pudo aplicar se conserva (solo faltaba aclarar un nombre).
+            if (parsed.startAtText() != null && Objects.equals(proposedStartAt, state.getPendingStartAt())) {
                 clearTimeKeepingDate(state, business);
             }
             return DispatchOutcome.reply(mergeFailure);
@@ -985,12 +988,22 @@ public class ConversationServiceImpl implements ConversationService {
      */
     private String mergeParsedIntoDraft(ConversationState state, Business business, ParsedAiReply parsed,
                                          String rawMessage) {
-        if (parsed.serviceName() != null) {
-            Optional<Service> service = findServiceByName(business.getId(), parsed.serviceName());
-            if (service.isEmpty()) {
-                return serviceNotFoundReply(business.getId());
-            }
-            Long newServiceId = service.get().getId();
+        // Un nombre que coincide con varios se pregunta al final: el resto de los datos del mensaje
+        // (fecha y hora) se aplica igual para no volver a pedirlos.
+        String ambiguity = null;
+
+        List<Service> services = parsed.serviceName() != null
+                ? findServicesByName(business.getId(), parsed.serviceName())
+                : List.of();
+        if (parsed.serviceName() != null && services.isEmpty()) {
+            return serviceNotFoundReply(business.getId());
+        }
+        if (services.size() > 1) {
+            state.setPendingServiceId(null);
+            state.offerServices(services.stream().map(Service::getId).toList());
+            ambiguity = replyFormatter.ambiguousServiceList(services);
+        } else if (services.size() == 1) {
+            Long newServiceId = services.get(0).getId();
             boolean serviceActuallyChanged = !newServiceId.equals(state.getPendingServiceId());
             state.setPendingServiceId(newServiceId);
             // Un profesional ya elegido (explícito, por pronombre, o de un turno anterior) NUNCA
@@ -1004,12 +1017,20 @@ public class ConversationServiceImpl implements ConversationService {
         }
 
         if (parsed.employeeName() != null) {
-            Optional<Employee> employee = findEmployeeByName(business.getId(), parsed.employeeName());
-            if (employee.isEmpty()) {
+            List<Employee> employees = narrowDownEmployees(state,
+                    findEmployeesByName(business.getId(), parsed.employeeName()));
+            if (employees.isEmpty()) {
                 return employeeNotFoundReply(business.getId(), state.getPendingServiceId());
             }
-            state.setPendingEmployeeId(employee.get().getId());
-            rememberEmployee(state, employee.get());
+            if (employees.size() > 1) {
+                state.setPendingEmployeeId(null);
+                if (ambiguity == null) {
+                    ambiguity = replyFormatter.ambiguousEmployees(employees);
+                }
+            } else {
+                state.setPendingEmployeeId(employees.get(0).getId());
+                rememberEmployee(state, employees.get(0));
+            }
         } else if (!state.hasPendingEmployee() && state.getLastReferencedEmployeeId() != null
                 && referencesLastEmployee(rawMessage)) {
             // "con él"/"el mismo"/etc.: el usuario se refiere al último profesional mencionado,
@@ -1018,10 +1039,45 @@ public class ConversationServiceImpl implements ConversationService {
         }
 
         if (parsed.startAtText() != null) {
-            return resolveAndMergeStartAt(state, business, parsed.startAtText());
+            String timeIssue = resolveAndMergeStartAt(state, business, parsed.startAtText());
+            if (timeIssue != null) {
+                return timeIssue;
+            }
         }
 
-        return null;
+        return ambiguity;
+    }
+
+    /**
+     * Entre varios profesionales con el nombre indicado, prefiere el que ya estaba elegido y después
+     * el único que realiza el servicio. Si se llaman exactamente igual no hay forma de preguntar cuál,
+     * y se toma el primero.
+     */
+    private List<Employee> narrowDownEmployees(ConversationState state, List<Employee> matches) {
+        if (matches.size() < 2) {
+            return matches;
+        }
+        Optional<Employee> alreadyChosen = matches.stream()
+                .filter(employee -> employee.getId().equals(state.getPendingEmployeeId()))
+                .findFirst();
+        if (alreadyChosen.isPresent()) {
+            return List.of(alreadyChosen.get());
+        }
+        List<Employee> candidates = matches;
+        if (state.hasPendingService()) {
+            List<Employee> qualified = matches.stream()
+                    .filter(employee -> employee.getServices().stream()
+                            .anyMatch(service -> service.getId().equals(state.getPendingServiceId())))
+                    .toList();
+            if (!qualified.isEmpty()) {
+                candidates = qualified;
+            }
+        }
+        long distinctNames = candidates.stream()
+                .map(employee -> normalizeForNameMatch(replyFormatter.employeeDisplayName(employee)))
+                .distinct()
+                .count();
+        return distinctNames == 1 ? List.of(candidates.get(0)) : candidates;
     }
 
     private String serviceNotFoundReply(Long businessId) {
@@ -1767,39 +1823,61 @@ public class ConversationServiceImpl implements ConversationService {
                 startAt, parsed.appointmentId(), parsed.reply());
     }
 
-    private Optional<Service> findServiceByName(Long businessId, String serviceName) {
-        return serviceRepository.findByBusinessIdAndNameContainingIgnoreCaseAndActiveTrue(
-                        businessId, serviceName, PageRequest.of(0, 1))
-                .getContent()
-                .stream()
-                .findFirst();
+    /**
+     * Servicios activos que corresponden al nombre indicado: el de nombre exacto (sin distinguir
+     * mayúsculas ni acentos) si lo hay; si no, todos los que lo contienen.
+     */
+    private List<Service> findServicesByName(Long businessId, String serviceName) {
+        String query = normalizeForNameMatch(serviceName);
+        List<Service> matches = serviceRepository.findByBusinessIdAndNameContainingIgnoreCaseAndActiveTrue(
+                        businessId, serviceName.trim(), Pageable.unpaged())
+                .getContent();
+        if (matches.isEmpty()) {
+            // La consulta distingue acentos: se repite sobre el catálogo normalizado.
+            matches = activeServices(businessId).stream()
+                    .filter(candidate -> normalizeForNameMatch(candidate.getName()).contains(query))
+                    .toList();
+        }
+        List<Service> exact = matches.stream()
+                .filter(candidate -> normalizeForNameMatch(candidate.getName()).equals(query))
+                .toList();
+        if (exact.size() == 1) {
+            return exact;
+        }
+        return matches.stream()
+                .sorted(Comparator.comparing((Service service) -> normalizeForNameMatch(service.getName()))
+                        .thenComparing(Service::getId))
+                .toList();
     }
+
+    /** Muletillas que acompañan al nombre de un profesional y no forman parte de él. */
+    private static final Set<String> EMPLOYEE_NAME_FILLERS = Set.of(
+            "con", "el", "la", "don", "dona", "senor", "senora", "sr", "sra", "profesional", "por", "favor");
 
     /**
-     * Resuelve el nombre de profesional extraído por la IA contra los Employee activos del
-     * negocio. Se busca por coincidencia (normalizada: minúsculas, sin acentos) del NOMBRE
-     * COMPLETO, no solo del firstName: la IA puede extraer "Juan" o "Juan Gómez" según lo que haya
-     * dicho el cliente, y el nombre completo de un empleado con apellido nunca "empieza por" un
-     * firstName-only-contains si el cliente dio el apellido también, así que se compara el nombre
-     * completo normalizado en ambas direcciones. Antes se buscaba solo por firstName (ver
-     * EmployeeRepository#findByBusinessIdAndFirstNameContainingIgnoreCaseAndActiveTrue), lo que
-     * hacía fallar cualquier búsqueda que incluyera el apellido (ej. "Juan Gómez") y colapsaba en
-     * EMPLOYEE_NOT_FOUND_REPLY aunque el profesional sí existiera y sí tuviera horario ese día.
+     * Profesionales activos que corresponden al nombre que extrajo la IA ("Juan", "Juan Gómez"): el
+     * de nombre completo exacto si lo hay; si no, los que tienen en su nombre todas las palabras
+     * indicadas. Se comparan palabras enteras, así "Juana" nunca es "Juan".
      */
-    private Optional<Employee> findEmployeeByName(Long businessId, String employeeName) {
-        String normalizedQuery = normalizeForNameMatch(employeeName);
-        if (normalizedQuery.isEmpty()) {
-            return Optional.empty();
+    private List<Employee> findEmployeesByName(Long businessId, String employeeName) {
+        List<String> words = Arrays.stream(normalizeForNameMatch(employeeName).split("[^\\p{L}\\p{N}]+"))
+                .filter(word -> !word.isEmpty() && !EMPLOYEE_NAME_FILLERS.contains(word))
+                .toList();
+        if (words.isEmpty()) {
+            return List.of();
         }
-        return activeEmployees(businessId).stream()
-                .filter(candidate -> matchesEmployeeName(candidate, normalizedQuery))
-                .findFirst();
+        List<Employee> matches = activeEmployees(businessId).stream()
+                .filter(candidate -> nameWords(candidate).containsAll(words))
+                .toList();
+        List<Employee> exact = matches.stream()
+                .filter(candidate -> nameWords(candidate).equals(words))
+                .toList();
+        return exact.isEmpty() ? matches : exact;
     }
 
-    private boolean matchesEmployeeName(Employee employee, String normalizedQuery) {
-        String normalizedFull = normalizeForNameMatch(employee.getFirstName() + " " + employee.getLastName());
-        String normalizedFirst = normalizeForNameMatch(employee.getFirstName());
-        return normalizedFull.contains(normalizedQuery) || normalizedQuery.contains(normalizedFirst);
+    private List<String> nameWords(Employee employee) {
+        return Arrays.asList(normalizeForNameMatch(replyFormatter.employeeDisplayName(employee))
+                .split("[^\\p{L}\\p{N}]+"));
     }
 
     private String normalizeForNameMatch(String value) {

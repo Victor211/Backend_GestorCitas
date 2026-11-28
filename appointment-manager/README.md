@@ -218,6 +218,14 @@ nombre (`CustomerIdentityResolver`) y se crea con `phone = sender_phone`. Si el 
 token (ej. "María"), se acepta sin pedir apellido: `Customer.lastName` es una columna opcional, no hay
 ninguna regla de negocio real que lo exija.
 
+**Formato de teléfonos.** El cliente se identifica solo por su número (el nombre no necesita ser
+único). Los teléfonos se guardan solo con dígitos y código de país; en negocios de Paraguay `09...` se
+convierte en `5959...`. Los guardados antes con otros formatos se siguen reconociendo; para
+convertirlos hay scripts en `docs/sql/gs_phone_00*.sql` (primero el de solo lectura).
+
+**Nombres de profesionales y servicios.** Gana el nombre exacto (sin distinguir acentos); si un nombre
+parcial coincide con varios, el bot pregunta cuál.
+
 **Estado conversacional (`ConversationState`).** El proyecto no usa Redis ni ningún otro caché; la
 memoria de la conversación se persiste en una tabla JPA más (`conversation_states`, una fila por
 `business_id + customer_phone`, creada automáticamente por `ddl-auto: update` como el resto del

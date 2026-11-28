@@ -9,6 +9,7 @@ import com.victor.appointmentmanager.api.modules.conversations.enums.MessageSend
 import com.victor.appointmentmanager.api.modules.conversations.enums.MessageType;
 import com.victor.appointmentmanager.api.modules.conversations.repository.ConversationMessageRepository;
 import com.victor.appointmentmanager.api.modules.conversations.repository.ConversationRepository;
+import com.victor.appointmentmanager.api.modules.customers.repository.CustomerPhoneSearch;
 import com.victor.appointmentmanager.api.modules.customers.repository.CustomerRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -152,6 +153,9 @@ public class ConversationMessageService {
 
         if (conversation.getCustomerId() == null) {
             customerRepository.findByBusinessIdAndPhoneAndActiveTrue(businessId, senderPhone)
+                    .or(() -> CustomerPhoneSearch.equivalents(customerRepository, businessId, senderPhone).stream()
+                            .filter(customer -> Boolean.TRUE.equals(customer.getActive()))
+                            .findFirst())
                     .ifPresent(customer -> conversation.setCustomerId(customer.getId()));
         }
 
