@@ -97,6 +97,25 @@ class BusinessSettingsControllerIntegrationTest {
                 .andExpect(jsonPath("$.data.id").exists());
     }
 
+    @Test
+    void businessTypeDefaultsToAppointmentsIsKeptWhenOmittedAndCanBeChanged() throws Exception {
+        mockMvc.perform(get("/api/settings/business").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(jsonPath("$.data.businessType").value("APPOINTMENTS"));
+
+        UpdateBusinessSettingsRequest toRental = buildValidRequest();
+        toRental.setBusinessType(com.victor.appointmentmanager.api.shared.enums.BusinessType.SPACE_RENTAL);
+        mockMvc.perform(put("/api/settings/business").header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(toRental)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.businessType").value("SPACE_RENTAL"));
+
+        // Un frontend que todavía no envía el campo no lo pisa.
+        mockMvc.perform(put("/api/settings/business").header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(buildValidRequest())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.businessType").value("SPACE_RENTAL"));
+    }
+
     // 2. GET sin JWT -> 401.
     @Test
     void getSettingsWithoutJwtReturnsUnauthorized() throws Exception {

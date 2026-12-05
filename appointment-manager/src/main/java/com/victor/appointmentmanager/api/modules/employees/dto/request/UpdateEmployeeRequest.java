@@ -25,8 +25,8 @@ public class UpdateEmployeeRequest {
     @Size(max = 100)
     private String firstName;
 
-    @NotBlank
     @Size(max = 100)
+    @Schema(description = "Apellido (opcional: un espacio como una cancha no lo necesita).", nullable = true)
     private String lastName;
 
     @Size(max = 30)
@@ -50,6 +50,10 @@ public class UpdateEmployeeRequest {
 
     public void setPhone(String phone) {
         this.phone = StringNormalizer.blankToNull(phone);
+    }
+
+    public void setLastName(String lastName) {
+        this.lastName = StringNormalizer.blankToNull(lastName);
     }
 
     public void setEmail(String email) {

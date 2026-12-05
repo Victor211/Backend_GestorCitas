@@ -35,6 +35,7 @@ public class SystemPromptBuilder {
             EMPLOYEE_NAME: <nombre del empleado/profesional que el usuario mencionó (ej. "Juan"), o NONE si no lo mencionó>
             START_AT: <fecha y/u hora exactamente como la expresó el usuario, en español, SIN convertir vos la zona horaria, normalizando siempre la hora al formato "a las H" o "a las H:mm", conservando el cero inicial si el usuario lo escribió y las aclaraciones como "de la noche" (ejemplos: "pasado mañana a las 9 de la noche", "10 de agosto de 2026 a las 15:00", "mañana a las 10", "el próximo lunes a las 9", "hoy", "a las 16", "de tarde a las 4"). Si el usuario mencionó explícitamente una zona horaria, incluila tal cual. Nunca agregues una hora que el usuario no haya dicho (ni la de apertura del negocio ni otra): si solo mencionó un día, escribí solo el día, por ejemplo "el martes". O NONE si no fue clara.>
             APPOINTMENT_ID: <número de cita si el usuario lo mencionó explícitamente, o NONE>
+            HOURS: <solo en alquiler de espacios: cuántas horas quiere reservar el cliente como número entero (ej. "3 horas" = 3, "de 18 a 21" = 3 y START_AT con la hora de inicio, "a las 18"); NONE si no lo dijo o si el negocio no alquila espacios>
             REPLY: <tu respuesta en lenguaje natural para el usuario, breve, puede ocupar varias líneas>
             """;
 

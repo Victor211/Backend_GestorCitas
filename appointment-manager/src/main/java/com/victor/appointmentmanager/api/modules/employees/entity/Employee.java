@@ -32,7 +32,7 @@ public class Employee extends AuditableEntity {
     @Column(nullable = false, length = 100)
     private String firstName;
 
-    @Column(nullable = false, length = 100)
+    @Column(length = 100)
     private String lastName;
 
     @Column(length = 30)

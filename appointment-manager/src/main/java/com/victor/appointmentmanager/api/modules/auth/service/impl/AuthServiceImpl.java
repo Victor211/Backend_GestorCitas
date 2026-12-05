@@ -15,6 +15,7 @@ import com.victor.appointmentmanager.api.security.AuthenticatedUser;
 import com.victor.appointmentmanager.api.security.CurrentUserProvider;
 import com.victor.appointmentmanager.api.security.JwtService;
 import com.victor.appointmentmanager.api.shared.entity.Business;
+import com.victor.appointmentmanager.api.shared.enums.BusinessType;
 import com.victor.appointmentmanager.api.shared.repository.BusinessRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -62,6 +63,7 @@ public class AuthServiceImpl implements AuthService {
         business.setEmail(request.getBusinessEmail());
         business.setAddress(request.getBusinessAddress());
         business.setTimezone(zoneId.getId());
+        business.setBusinessType(BusinessType.orDefault(request.getBusinessType()));
         Business savedBusiness = businessRepository.save(business);
 
         User user = new User();
@@ -172,6 +174,7 @@ public class AuthServiceImpl implements AuthService {
         response.setRole(user.getRole());
         response.setBusinessId(business.getId());
         response.setBusinessName(business.getName());
+        response.setBusinessType(business.getBusinessType());
         return response;
     }
 

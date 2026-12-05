@@ -2,7 +2,10 @@ package com.victor.appointmentmanager.api.shared.entity;
 
 import com.victor.appointmentmanager.api.common.entity.AuditableEntity;
 import jakarta.persistence.Column;
+import com.victor.appointmentmanager.api.shared.enums.BusinessType;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
@@ -45,5 +48,15 @@ public class Business extends AuditableEntity {
 
     @Column
     private String whatsappBusinessAccountId;
+
+    /** Qué reserva el cliente; define cómo se asignan los recursos y cómo los nombra el bot. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "business_type", nullable = false, length = 20,
+            columnDefinition = "varchar(20) default 'APPOINTMENTS' not null")
+    private BusinessType businessType = BusinessType.APPOINTMENTS;
+
+    public boolean isSpaceRental() {
+        return businessType == BusinessType.SPACE_RENTAL;
+    }
 
 }

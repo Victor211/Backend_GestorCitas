@@ -1,6 +1,7 @@
 package com.victor.appointmentmanager.api.modules.platform.dto;
 
 import com.victor.appointmentmanager.api.modules.users.enums.UserRole;
+import com.victor.appointmentmanager.api.shared.enums.BusinessType;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -21,6 +22,7 @@ public class PlatformBusinessResponse {
     private String email;
     private String address;
     private String timezone;
+    private BusinessType businessType;
     private Boolean active;
     private Instant createdAt;
     private Owner owner;

@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "backend",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "C:\\Users\\VICTUS\\AppData\\Local\\Temp\\claude\\a3cba8c2c34d1ed8\\3e01fd72-a078-4710-96a3-51ce3faaaf21\\scratchpad\\run-backend.ps1"
+      ],
+      "port": 8080
+    }
+  ]
+}

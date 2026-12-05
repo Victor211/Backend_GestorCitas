@@ -381,10 +381,32 @@ Endpoints para que la pantalla Settings del frontend consulte y actualice la con
 }
 ```
 
-**Campos editables**: `name`, `phone`, `email`, `address`, `timezone`. `id`, `active`, `createdAt`, `updatedAt` y los identificadores de WhatsApp (`whatsappBusinessAccountId`, `whatsappPhoneNumberId`) no se pueden modificar desde este endpoint. `phone`, `email` y `address` son opcionales: enviarlos vacíos o solo con espacios los convierte a `null` (se centraliza en `StringNormalizer`, la misma utilidad ya usada por Employees).
+**Campos editables**: `name`, `phone`, `email`, `address`, `timezone`. `businessType` también es editable y opcional: si se omite se conserva el actual (ver "Alquiler de espacios"). `id`, `active`, `createdAt`, `updatedAt` y los identificadores de WhatsApp (`whatsappBusinessAccountId`, `whatsappPhoneNumberId`) no se pueden modificar desde este endpoint. `phone`, `email` y `address` son opcionales: enviarlos vacíos o solo con espacios los convierte a `null` (se centraliza en `StringNormalizer`, la misma utilidad ya usada por Employees).
 
 **Validación de `timezone`**: es obligatorio y se valida con `ZoneId.of(timezone)` (sin lista hardcodeada de zonas). Si no es un `ZoneId` reconocido por `java.time`, responde `400` con el mensaje `"La zona horaria indicada no es válida"`. Al actualizarse, el resto del sistema (Dashboard, AI, interpretación de fechas de Appointments) usa naturalmente la nueva zona a través del `Business` persistido — las citas ya existentes no se recalculan ni se modifican (siguen almacenadas como `Instant` UTC).
 
 **`whatsappConfigured`**: booleano calculado, `true` únicamente cuando el `Business` tiene un `whatsappPhoneNumberId` configurado (el identificador mínimo que usa el backend para enrutar webhooks y enviar mensajes). Este endpoint nunca expone `whatsappBusinessAccountId` ni `whatsappPhoneNumberId` como valores editables, y jamás devuelve secretos: `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` ni `OPENAI_API_KEY` no se gestionan ni se exponen desde esta API — siguen siendo exclusivamente variables de entorno del backend.
 
 **Aislamiento multi-tenant**: el flujo es siempre JWT → usuario autenticado → `businessId` → `Business`; el request de actualización no tiene ningún campo `businessId`, por lo que es estructuralmente imposible modificar el negocio de otro usuario.
+
+## Alquiler de espacios (canchas, salones)
+
+Cada negocio tiene un `businessType`: `APPOINTMENTS` (turnos con profesionales, el valor por defecto) o `SPACE_RENTAL` (alquiler de canchas, salones, etc.). Se elige al registrar el negocio (`POST /api/auth/register` o `POST /api/platform/businesses`, campo opcional) o después con `PUT /api/settings/business`, y se devuelve en `GET /api/settings/business` y en el usuario autenticado (`/api/auth/me`), para que el frontend adapte sus textos.
+
+No cambia el modelo de datos, solo cómo se usa:
+
+| En turnos | En alquiler de espacios |
+|---|---|
+| Empleado (`/api/employees`) | Cada espacio concreto: "Cancha 1", "Salón principal". El apellido es opcional. |
+| Servicio (`/api/services`) | El tipo de espacio con su duración y precio fijos: "Cancha de vóley — 60 min — Gs. 120.000". |
+| Servicios que hace cada empleado | Qué espacios son de cada tipo. |
+| Horario semanal del empleado | Horario semanal de cada espacio. |
+
+Diferencias de comportamiento en `SPACE_RENTAL`:
+
+- El bot no pregunta qué espacio: asigna el primero libre (orden por nombre) del tipo elegido. Si el cliente nombra uno concreto y está ocupado, propone otro libre; la propuesta siempre muestra cuál.
+- Los horarios se ofrecen cada hora (en turnos, cada 30 minutos) y la lista muestra los horarios con al menos un espacio libre, sin nombrarlos.
+- Los textos hablan de reservas y espacios en vez de profesionales ("Tenemos lugar para Cancha de vóley mañana a las 15:00 en Cancha 2 (1 hora) por Gs. 120.000").
+- El cliente elige cuántas horas reserva (o cuántos bloques, si el tipo de espacio no dura una hora): el bot las pregunta después del día y la hora, salvo que ya las haya dicho ("3 horas", "de 18 a 21"). La reserva ocupa el tramo completo, todo el tramo debe estar libre en el mismo espacio, y el precio es el del tipo de espacio por la cantidad. El máximo se configura con `RENTAL_MAX_UNITS` (6 por defecto). Desde el panel, `POST /api/appointments` acepta `units` (opcional, 1 por defecto; en un negocio de turnos solo se admite 1). Las reservas informan `units` y `totalPrice`, y al reprogramar se conserva la cantidad.
+
+Antes de desplegar, aplicar `docs/sql/gs_rent_001_space_rental.sql` (agrega la columna y hace opcional `employees.last_name`) y luego `docs/sql/gs_rent_002_rental_hours.sql` (horas y precio total de cada reserva).

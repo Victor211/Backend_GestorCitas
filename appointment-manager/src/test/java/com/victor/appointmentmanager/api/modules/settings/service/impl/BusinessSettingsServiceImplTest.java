@@ -263,7 +263,7 @@ class BusinessSettingsServiceImplTest {
                 .toList();
 
         assertThat(declaredFieldNames)
-                .containsExactlyInAnyOrder("id", "name", "phone", "email", "address", "timezone",
+                .containsExactlyInAnyOrder("id", "name", "phone", "email", "address", "timezone", "businessType",
                         "whatsappConfigured");
     }
 

@@ -1,6 +1,7 @@
 package com.victor.appointmentmanager.api.modules.platform.dto;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.victor.appointmentmanager.api.shared.enums.BusinessType;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Email;
@@ -52,6 +53,9 @@ public class CreatePlatformBusinessRequest {
 
         @NotBlank
         private String timezone;
+
+        /** Opcional: APPOINTMENTS por defecto. */
+        private BusinessType businessType;
 
     }
 

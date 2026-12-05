@@ -5,6 +5,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import com.victor.appointmentmanager.api.shared.enums.BusinessType;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -36,6 +37,10 @@ public class UpdateBusinessSettingsRequest {
     @NotBlank
     @Schema(description = "Zona horaria IANA del negocio, debe ser un ZoneId válido.", example = "America/Asuncion")
     private String timezone;
+
+    @Schema(description = "Tipo de negocio: APPOINTMENTS (turnos con un profesional) o SPACE_RENTAL "
+            + "(alquiler de canchas o salones). Opcional: si se omite se conserva el actual.", nullable = true)
+    private BusinessType businessType;
 
     public void setName(String name) {
         this.name = name == null ? null : name.trim();

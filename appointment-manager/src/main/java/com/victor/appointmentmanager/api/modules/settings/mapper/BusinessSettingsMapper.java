@@ -21,6 +21,7 @@ public interface BusinessSettingsMapper {
     @Mapping(target = "updatedAt", ignore = true)
     @Mapping(target = "timezone", ignore = true)
     @Mapping(target = "whatsappBusinessAccountId", ignore = true)
+    @Mapping(target = "businessType", ignore = true)
     @Mapping(target = "whatsappPhoneNumberId", ignore = true)
     void updateEntityFromRequest(UpdateBusinessSettingsRequest request, @MappingTarget Business business);
 

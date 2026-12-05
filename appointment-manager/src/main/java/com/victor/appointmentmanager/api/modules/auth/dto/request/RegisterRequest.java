@@ -1,5 +1,6 @@
 package com.victor.appointmentmanager.api.modules.auth.dto.request;
 
+import com.victor.appointmentmanager.api.shared.enums.BusinessType;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -46,5 +47,8 @@ public class RegisterRequest {
 
     @NotBlank
     private String businessTimezone;
+
+    /** Opcional: APPOINTMENTS por defecto. */
+    private BusinessType businessType;
 
 }

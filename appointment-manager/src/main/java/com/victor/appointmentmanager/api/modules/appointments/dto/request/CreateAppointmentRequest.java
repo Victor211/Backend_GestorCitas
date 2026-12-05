@@ -1,5 +1,7 @@
 package com.victor.appointmentmanager.api.modules.appointments.dto.request;
 
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
@@ -26,6 +28,11 @@ public class CreateAppointmentRequest {
 
     @NotNull
     private Instant startAt;
+
+    @Min(1)
+    @Schema(description = "Cantidad de horas (o bloques del tipo de espacio) en alquiler de espacios. "
+            + "Opcional, 1 por defecto; en un negocio de turnos solo se admite 1.", nullable = true, example = "2")
+    private Integer units;
 
     @Size(max = 500)
     private String notes;

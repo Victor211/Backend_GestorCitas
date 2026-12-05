@@ -25,6 +25,10 @@ public class AppointmentResponse {
     private String serviceName;
     private Integer serviceDurationMinutes;
     private BigDecimal servicePrice;
+    /** Unidades reservadas: horas (o bloques) en alquiler de espacios; 1 en un turno. */
+    private Integer units;
+    /** Precio total de la reserva: precio del servicio por unidades. */
+    private BigDecimal totalPrice;
     private Instant startAt;
     private Instant endAt;
     private AppointmentStatus status;

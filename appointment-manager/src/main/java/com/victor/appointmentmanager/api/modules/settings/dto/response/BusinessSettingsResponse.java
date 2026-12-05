@@ -1,5 +1,6 @@
 package com.victor.appointmentmanager.api.modules.settings.dto.response;
 
+import com.victor.appointmentmanager.api.shared.enums.BusinessType;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -17,6 +18,7 @@ public class BusinessSettingsResponse {
     private String email;
     private String address;
     private String timezone;
+    private BusinessType businessType;
     private boolean whatsappConfigured;
 
 }

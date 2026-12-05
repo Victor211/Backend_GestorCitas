@@ -996,6 +996,86 @@ class AppointmentServiceImplTest {
     // Schedule bruto: cada candidato se valida individualmente.
     // ---------------------------------------------------------------------------------------
 
+    private void stubBookableCreation(CreateAppointmentRequest request, Appointment appointment) {
+        when(businessRepository.findByIdAndActiveTrue(1L)).thenReturn(Optional.of(business));
+        when(customerRepository.findByIdAndBusinessIdAndActiveTrue(2L, 1L)).thenReturn(Optional.of(customer));
+        when(employeeRepository.findByIdAndBusinessIdAndActiveTrue(3L, 1L)).thenReturn(Optional.of(employee));
+        when(serviceRepository.findByIdAndBusinessIdAndActiveTrue(4L, 1L)).thenReturn(Optional.of(service));
+        lenient().when(scheduleRepository.findByEmployeeIdAndDayOfWeekAndActiveTrueOrderByStartTimeAsc(3L, DayOfWeek.MONDAY))
+                .thenReturn(List.of(schedule));
+        lenient().when(appointmentMapper.toEntity(request)).thenReturn(appointment);
+        lenient().when(appointmentRepository.save(appointment)).thenReturn(appointment);
+        lenient().when(appointmentMapper.toDto(appointment)).thenReturn(new AppointmentResponse());
+    }
+
+    @Test
+    void aRentalBookingOfSeveralHoursCoversTheWholeRangeAndChargesEachHour() {
+        business.setBusinessType(com.victor.appointmentmanager.api.shared.enums.BusinessType.SPACE_RENTAL);
+        CreateAppointmentRequest request = buildCreateRequest();
+        request.setUnits(3);
+        Appointment appointment = new Appointment();
+        stubBookableCreation(request, appointment);
+
+        appointmentService.create(request);
+
+        Instant expectedEnd = startAt.plus(3L * service.getDurationMinutes(), java.time.temporal.ChronoUnit.MINUTES);
+        assertThat(appointment.getEndAt()).isEqualTo(expectedEnd);
+        assertThat(appointment.getUnits()).isEqualTo(3);
+        assertThat(appointment.getTotalPrice()).isEqualByComparingTo(service.getPrice().multiply(BigDecimal.valueOf(3)));
+        verify(appointmentRepository).existsOverlapping(3L, startAt, expectedEnd, null, AppointmentStatus.CANCELLED);
+    }
+
+    @Test
+    void severalHoursAreOnlyAllowedForSpaceRentalAndUpToTheLimit() {
+        CreateAppointmentRequest request = buildCreateRequest();
+        request.setUnits(2);
+        when(businessRepository.findByIdAndActiveTrue(1L)).thenReturn(Optional.of(business));
+        when(customerRepository.findByIdAndBusinessIdAndActiveTrue(2L, 1L)).thenReturn(Optional.of(customer));
+        when(employeeRepository.findByIdAndBusinessIdAndActiveTrue(3L, 1L)).thenReturn(Optional.of(employee));
+        when(serviceRepository.findByIdAndBusinessIdAndActiveTrue(4L, 1L)).thenReturn(Optional.of(service));
+
+        assertThatThrownBy(() -> appointmentService.create(request))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("alquiler");
+
+        business.setBusinessType(com.victor.appointmentmanager.api.shared.enums.BusinessType.SPACE_RENTAL);
+        request.setUnits(7);
+        assertThatThrownBy(() -> appointmentService.create(request))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("hasta 6 horas");
+        verify(appointmentRepository, never()).save(any());
+    }
+
+    @Test
+    void aSingleBookingStoresOneUnitAndTheServicePrice() {
+        CreateAppointmentRequest request = buildCreateRequest();
+        Appointment appointment = new Appointment();
+        stubBookableCreation(request, appointment);
+
+        appointmentService.create(request);
+
+        assertThat(appointment.getUnits()).isEqualTo(1);
+        assertThat(appointment.getTotalPrice()).isEqualByComparingTo(service.getPrice());
+    }
+
+    @Test
+    void spaceRentalOffersSlotsEveryHour() {
+        LocalDate futureMonday = LocalDate.now(ZONE).with(TemporalAdjusters.next(DayOfWeek.MONDAY));
+        business.setBusinessType(com.victor.appointmentmanager.api.shared.enums.BusinessType.SPACE_RENTAL);
+        service.setDurationMinutes(60);
+
+        when(businessRepository.findByIdAndActiveTrue(1L)).thenReturn(Optional.of(business));
+        when(employeeRepository.findByIdAndBusinessIdAndActiveTrue(3L, 1L)).thenReturn(Optional.of(employee));
+        when(serviceRepository.findByIdAndBusinessIdAndActiveTrue(4L, 1L)).thenReturn(Optional.of(service));
+        when(scheduleRepository.findByEmployeeIdAndDayOfWeekAndActiveTrueOrderByStartTimeAsc(3L, DayOfWeek.MONDAY))
+                .thenReturn(List.of(schedule));
+        when(appointmentRepository.existsOverlapping(any(), any(), any(), any(), any())).thenReturn(false);
+
+        List<Instant> slots = appointmentService.findAvailableSlots(1L, 3L, 4L, futureMonday, 10);
+
+        // Horario 08:00-12:00 y una hora de alquiler: 08:00, 09:00, 10:00 y 11:00.
+        assertThat(slots.stream().map(instant -> instant.atZone(ZONE).toLocalTime()).toList())
+                .containsExactly(LocalTime.of(8, 0), LocalTime.of(9, 0), LocalTime.of(10, 0), LocalTime.of(11, 0));
+    }
+
     @Test
     void findAvailableSlotsReturnsEveryFreeStartTimeWithinScheduleStep() {
         LocalDate futureMonday = LocalDate.now(ZONE).with(TemporalAdjusters.next(DayOfWeek.MONDAY));

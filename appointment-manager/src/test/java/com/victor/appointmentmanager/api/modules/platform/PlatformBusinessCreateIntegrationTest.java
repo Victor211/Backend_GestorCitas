@@ -81,6 +81,7 @@ class PlatformBusinessCreateIntegrationTest {
                 .andExpect(jsonPath("$.data.id").isNumber())
                 .andExpect(jsonPath("$.data.name").value("Negocio " + suffix))
                 .andExpect(jsonPath("$.data.timezone").value("America/Asuncion"))
+                .andExpect(jsonPath("$.data.businessType").value("APPOINTMENTS"))
                 .andExpect(jsonPath("$.data.active").value(true))
                 .andExpect(jsonPath("$.data.owner.email").value(ownerEmail))
                 .andExpect(jsonPath("$.data.owner.role").value("OWNER"))

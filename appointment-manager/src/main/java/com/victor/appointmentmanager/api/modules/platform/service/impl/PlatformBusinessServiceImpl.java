@@ -12,6 +12,7 @@ import com.victor.appointmentmanager.api.modules.users.repository.UserRepository
 import com.victor.appointmentmanager.api.security.AuthenticatedUser;
 import com.victor.appointmentmanager.api.security.CurrentUserProvider;
 import com.victor.appointmentmanager.api.shared.entity.Business;
+import com.victor.appointmentmanager.api.shared.enums.BusinessType;
 import com.victor.appointmentmanager.api.shared.repository.BusinessRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -76,6 +77,7 @@ public class PlatformBusinessServiceImpl implements PlatformBusinessService {
         business.setEmail(StringNormalizer.blankToNull(data.getEmail()));
         business.setAddress(StringNormalizer.blankToNull(data.getAddress()));
         business.setTimezone(zoneId.getId());
+        business.setBusinessType(BusinessType.orDefault(data.getBusinessType()));
 
         User owner = new User();
         owner.setFirstName(ownerData.getFirstName().trim());
@@ -120,7 +122,7 @@ public class PlatformBusinessServiceImpl implements PlatformBusinessService {
         }
 
         return businesses.map(business -> new PlatformBusinessListItemResponse(
-                business.getId(), business.getName(), business.getActive(), business.getCreatedAt(),
+                business.getId(), business.getName(), business.getActive(), business.getBusinessType(), business.getCreatedAt(),
                 ownersByBusiness.getOrDefault(business.getId(), List.of())));
     }
 
@@ -143,7 +145,7 @@ public class PlatformBusinessServiceImpl implements PlatformBusinessService {
     private PlatformBusinessResponse toResponse(Business business, User owner) {
         return new PlatformBusinessResponse(
                 business.getId(), business.getName(), business.getPhone(), business.getEmail(),
-                business.getAddress(), business.getTimezone(), business.getActive(), business.getCreatedAt(),
+                business.getAddress(), business.getTimezone(), business.getBusinessType(), business.getActive(), business.getCreatedAt(),
                 new PlatformBusinessResponse.Owner(owner.getId(), owner.getFirstName(), owner.getLastName(),
                         owner.getEmail(), owner.getRole(), owner.getActive()));
     }

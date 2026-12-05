@@ -3396,6 +3396,194 @@ class ConversationServiceImplTest {
         assertThat(statesByKey.get(key(1L, phone)).getPendingServiceId()).isEqualTo(4L);
     }
 
+    // ---------------------------------------------------------------------------------------
+    // Alquiler de espacios: el espacio libre se asigna solo
+    // ---------------------------------------------------------------------------------------
+
+    private static final String VOLEY_TOMORROW_AT_15 = "vóley mañana a las 15";
+
+    /** Negocio de alquiler con canchas de vóley (sin apellido); la Cancha A tiene id mayor a propósito. */
+    private Service startVoleyRental(String phone) {
+        business.setBusinessType(com.victor.appointmentmanager.api.shared.enums.BusinessType.SPACE_RENTAL);
+        existingCustomer(phone, "Cristian");
+        Service voley = service(9L, "Vóley", new BigDecimal("120000"));
+        voley.setDurationMinutes(60);
+        stubServiceLookup("Vóley", voley);
+        stubEmployeeListing(employee(7L, "Cancha A", null, voley), employee(6L, "Cancha B", null, voley));
+        lenientAi(VOLEY_TOMORROW_AT_15, "INTENT: BOOK_APPOINTMENT\nSERVICE_NAME: Vóley\n"
+                + "START_AT: mañana a las 15\nHOURS: 1\nCONFIDENCE: 0.9\nREPLY: no importa");
+        // Por defecto todo el tramo está libre; cada test simula lo ocupado.
+        lenient().when(appointmentService.isAvailable(anyLong(), anyLong(), nullable(Long.class), any(Instant.class),
+                anyInt())).thenReturn(true);
+        return voley;
+    }
+
+    @Test
+    void spaceRentalAssignsTheFirstFreeSpaceWithoutAskingWhichOne() {
+        String phone = "+595981990001";
+        startVoleyRental(phone);
+
+        ConversationResponse reply = say(phone, VOLEY_TOMORROW_AT_15);
+
+        assertThat(reply.getReply())
+                .contains("Tenemos lugar para Vóley mañana de 15:00 a 16:00 en Cancha A (1 hora) por Gs. 120.000")
+                .contains("¿Confirmás?").doesNotContain("¿Con cuál").doesNotContain("null");
+        assertThat(statesByKey.get(key(1L, phone)).getPendingEmployeeId()).isEqualTo(7L);
+    }
+
+    // --- Cantidad de horas ---------------------------------------------------------------------
+
+    private static final String VOLEY_NO_HOURS = "quiero vóley mañana a las 15";
+
+    private ConversationState askedForHours(String phone) {
+        startVoleyRental(phone);
+        lenientAi(VOLEY_NO_HOURS, "INTENT: BOOK_APPOINTMENT\nSERVICE_NAME: Vóley\n"
+                + "START_AT: mañana a las 15\nCONFIDENCE: 0.9\nREPLY: no importa");
+        assertThat(say(phone, VOLEY_NO_HOURS).getReply()).contains("¿Por cuántas horas?")
+                .contains("Cada hora cuesta Gs. 120.000").doesNotContain("¿Confirmás?");
+        return statesByKey.get(key(1L, phone));
+    }
+
+    @Test
+    void theCustomerChoosesHowManyHoursAndPaysForAllOfThem() {
+        String phone = "+595981991001";
+        ConversationState state = askedForHours(phone);
+
+        ConversationResponse proposal = say(phone, "3");
+
+        assertThat(proposal.getReply())
+                .contains("Tenemos lugar para Vóley mañana de 15:00 a 18:00 en Cancha A (3 horas) por Gs. 360.000");
+        assertThat(state.getPendingUnits()).isEqualTo(3);
+        verify(appointmentService).isAvailable(1L, 7L, 9L, tomorrowAt(15), 3);
+
+        AppointmentResponse created = new AppointmentResponse();
+        created.setId(777L);
+        created.setStartAt(tomorrowAt(15));
+        created.setEndAt(tomorrowAt(18));
+        created.setServiceName("Vóley");
+        created.setEmployeeName("Cancha A");
+        created.setCustomerName("Cristian");
+        created.setTotalPrice(new BigDecimal("360000"));
+        org.mockito.ArgumentCaptor<CreateAppointmentRequest> request =
+                org.mockito.ArgumentCaptor.forClass(CreateAppointmentRequest.class);
+        when(appointmentService.create(eq(1L), request.capture())).thenReturn(created);
+
+        ConversationResponse booked = say(phone, "sí");
+
+        assertThat(request.getValue().getUnits()).isEqualTo(3);
+        assertThat(booked.getReply()).contains("mañana de 15:00 a 18:00").contains("Total: Gs. 360.000");
+    }
+
+    @Test
+    void hoursCanBeChangedBeforeConfirming() {
+        String phone = "+595981991002";
+        askedForHours(phone);
+        say(phone, "3 horas");
+
+        ConversationResponse changed = say(phone, "mejor 2 horas");
+
+        assertThat(changed.getReply()).contains("de 15:00 a 17:00").contains("(2 horas)").contains("Gs. 240.000");
+    }
+
+    @Test
+    void tooManyHoursAreRejectedWithoutLosingTheDraft() {
+        String phone = "+595981991003";
+        ConversationState state = askedForHours(phone);
+
+        assertThat(say(phone, "10").getReply()).contains("entre 1 y 6 horas");
+        assertThat(state.getPendingUnits()).isNull();
+        assertThat(state.getPendingStartAt()).isEqualTo(tomorrowAt(15));
+    }
+
+    @Test
+    void theWholeRangeMustBeFree() {
+        String phone = "+595981991004";
+        ConversationState state = askedForHours(phone);
+        when(appointmentService.isAvailable(eq(1L), anyLong(), nullable(Long.class), eq(tomorrowAt(15)), eq(3)))
+                .thenReturn(false);
+
+        assertThat(say(phone, "3").getReply())
+                .contains("No hay ningún lugar libre mañana de 15:00 a 18:00").contains("menos horas");
+        assertThat(state.getPendingUnits()).isEqualTo(3);
+        assertThat(state.getPendingDate()).isEqualTo(tomorrow());
+    }
+
+    @Test
+    void aRangeExtractedByTheAiSetsTheHoursWithoutAsking() {
+        String phone = "+595981991005";
+        startVoleyRental(phone);
+        lenientAi("vóley mañana de 15 a 18", "INTENT: BOOK_APPOINTMENT\nSERVICE_NAME: Vóley\n"
+                + "START_AT: mañana a las 15\nHOURS: 3\nCONFIDENCE: 0.9\nREPLY: no importa");
+
+        assertThat(say(phone, "vóley mañana de 15 a 18").getReply()).contains("de 15:00 a 18:00").contains("(3 horas)");
+    }
+
+    @Test
+    void aBusinessWithAppointmentsNeverAsksForHours() {
+        String phone = "+595981991006";
+        startCorteTomorrow(phone, employee(3L, "Juan", "Gómez", corteService()));
+
+        assertThat(say(phone, "15").getReply()).contains("¿Confirmás?").doesNotContain("cuántas horas");
+    }
+
+    @Test
+    void spaceRentalSkipsATakenSpace() {
+        String phone = "+595981990002";
+        startVoleyRental(phone);
+        when(appointmentService.isAvailable(eq(1L), eq(7L), nullable(Long.class), eq(tomorrowAt(15))))
+                .thenReturn(false);
+
+        assertThat(say(phone, VOLEY_TOMORROW_AT_15).getReply()).contains("en Cancha B");
+        assertThat(statesByKey.get(key(1L, phone)).getPendingEmployeeId()).isEqualTo(6L);
+    }
+
+    @Test
+    void aRequestedSpaceThatIsTakenFallsBackToAnotherFreeOne() {
+        String phone = "+595981990003";
+        startVoleyRental(phone);
+        when(appointmentService.isAvailable(eq(1L), eq(7L), nullable(Long.class), eq(tomorrowAt(15))))
+                .thenReturn(false);
+        lenientAi("la cancha A mañana a las 15", "INTENT: BOOK_APPOINTMENT\nSERVICE_NAME: Vóley\n"
+                + "EMPLOYEE_NAME: Cancha A\nSTART_AT: mañana a las 15\nHOURS: 1\nCONFIDENCE: 0.9\nREPLY: no importa");
+
+        assertThat(say(phone, "la cancha A mañana a las 15").getReply()).contains("en Cancha B").contains("¿Confirmás?");
+    }
+
+    @Test
+    void noFreeSpaceAtThatTimeSaysSoAndKeepsTheDate() {
+        String phone = "+595981990004";
+        startVoleyRental(phone);
+        when(appointmentService.isAvailable(eq(1L), anyLong(), nullable(Long.class), eq(tomorrowAt(15))))
+                .thenReturn(false);
+
+        assertThat(say(phone, VOLEY_TOMORROW_AT_15).getReply()).contains("No hay disponibilidad mañana a las 15:00");
+        assertThat(statesByKey.get(key(1L, phone)).getPendingDate()).isEqualTo(tomorrow());
+    }
+
+    @Test
+    void spaceRentalListsEachTimeWithAnyFreeSpaceWithoutNamingThem() {
+        String phone = "+595981990005";
+        startVoleyRental(phone);
+        when(appointmentService.findAvailableSlots(eq(1L), eq(7L), eq(9L), eq(tomorrow()), anyInt()))
+                .thenReturn(List.of(tomorrowAt(15), tomorrowAt(16)));
+        when(appointmentService.findAvailableSlots(eq(1L), eq(6L), eq(9L), eq(tomorrow()), anyInt()))
+                .thenReturn(List.of(tomorrowAt(16), tomorrowAt(17)));
+        lenientAi("¿qué horarios hay mañana para vóley?", "INTENT: CHECK_AVAILABILITY\nSERVICE_NAME: Vóley\n"
+                + "START_AT: mañana\nCONFIDENCE: 0.9\nREPLY: no importa");
+
+        String reply = say(phone, "¿qué horarios hay mañana para vóley?").getReply();
+
+        assertThat(reply).contains("• Por la tarde: 15:00, 16:00, 17:00").doesNotContain("Cancha A").doesNotContain("¿Con quién");
+    }
+
+    @Test
+    void appointmentBusinessesStillAskWhichProfessional() {
+        String phone = "+595981990006";
+        startCorteTomorrow(phone, employee(3L, "Juan", "Gómez", corteService()), employee(5L, "Ana", "Paz", corteService()));
+
+        assertThat(say(phone, "15").getReply()).contains("¿Con cuál prefieres reservar?");
+    }
+
     private LocalDate tomorrow() {
         return LocalDate.now(ASUNCION).plusDays(1);
     }

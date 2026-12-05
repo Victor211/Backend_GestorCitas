@@ -20,6 +20,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 
 @Getter
@@ -49,6 +50,14 @@ public class Appointment extends BaseEntity {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
     private AppointmentStatus status;
+
+    /** Unidades reservadas (en alquiler, horas o bloques del tipo de espacio); 1 en un turno. */
+    @Column(nullable = false, columnDefinition = "integer default 1 not null")
+    private Integer units = 1;
+
+    /** Precio total al reservar (precio del servicio por unidades); null en citas anteriores. */
+    @Column(name = "total_price", precision = 10, scale = 2)
+    private BigDecimal totalPrice;
 
     @Column(length = 500)
     private String notes;

@@ -51,3 +51,6 @@ app:
     # Minutos de inactividad tras los cuales una conversación (ConversationState) se considera
     # abandonada: se limpia el borrador de reserva y el saludo, sin borrar el Customer.
     conversation-timeout-minutes: ${WHATSAPP_CONVERSATION_TIMEOUT_MINUTES:30}
+  rental:
+    # Máximo de horas (o bloques del tipo de espacio) seguidas en una reserva de alquiler.
+    max-units: ${RENTAL_MAX_UNITS:6}

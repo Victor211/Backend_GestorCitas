@@ -1,5 +1,6 @@
 package com.victor.appointmentmanager.api.modules.platform.dto;
 
+import com.victor.appointmentmanager.api.shared.enums.BusinessType;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -18,6 +19,7 @@ public class PlatformBusinessListItemResponse {
     private Long id;
     private String name;
     private Boolean active;
+    private BusinessType businessType;
     private Instant createdAt;
     /** Todos los OWNER del negocio; lista vacía si no tiene ninguno. */
     private List<Owner> owners;

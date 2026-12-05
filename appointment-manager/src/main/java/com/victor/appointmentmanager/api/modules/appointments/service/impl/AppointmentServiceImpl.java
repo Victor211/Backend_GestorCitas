@@ -29,6 +29,7 @@ import com.victor.appointmentmanager.api.security.CurrentUserProvider;
 import com.victor.appointmentmanager.api.shared.entity.Business;
 import com.victor.appointmentmanager.api.shared.repository.BusinessRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -38,6 +39,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.math.BigDecimal;
 import java.time.DateTimeException;
 import java.time.DayOfWeek;
 import java.time.Instant;
@@ -70,6 +72,9 @@ public class AppointmentServiceImpl implements AppointmentService {
      */
     private static final int SLOT_STEP_MINUTES = 30;
 
+    /** En alquiler de espacios los horarios se ofrecen cada hora (15:00, 16:00...). */
+    private static final int SPACE_RENTAL_SLOT_STEP_MINUTES = 60;
+
     /** Estados desde los que un cliente puede cancelar o reprogramar su propia cita. */
     private static final List<AppointmentStatus> CUSTOMER_MODIFIABLE_STATUSES =
             List.of(AppointmentStatus.PENDING, AppointmentStatus.CONFIRMED);
@@ -82,6 +87,10 @@ public class AppointmentServiceImpl implements AppointmentService {
     private final ScheduleRepository scheduleRepository;
     private final AppointmentMapper appointmentMapper;
     private final CurrentUserProvider currentUserProvider;
+
+    /** Máximo de unidades (horas) seguidas en una reserva de alquiler. */
+    @Value("${app.rental.max-units:6}")
+    private int maxRentalUnits = 6;
 
     @Override
     @Transactional
@@ -100,7 +109,8 @@ public class AppointmentServiceImpl implements AppointmentService {
         Employee employee = findOwnedEmployeeOrThrow(request.getEmployeeId(), businessId);
         Service service = findOwnedServiceOrThrow(request.getServiceId(), businessId);
 
-        Instant endAt = calculateEndAt(request.getStartAt(), service);
+        int units = resolveUnits(business, request.getUnits());
+        Instant endAt = calculateEndAt(request.getStartAt(), service, units);
         assertBookable(business, employee, service, request.getStartAt(), endAt, null);
 
         Appointment appointment = appointmentMapper.toEntity(request);
@@ -109,6 +119,8 @@ public class AppointmentServiceImpl implements AppointmentService {
         appointment.setEmployee(employee);
         appointment.setService(service);
         appointment.setEndAt(endAt);
+        appointment.setUnits(units);
+        appointment.setTotalPrice(service.getPrice().multiply(BigDecimal.valueOf(units)));
         appointment.setStatus(AppointmentStatus.CONFIRMED);
 
         Appointment saved = appointmentRepository.save(appointment);
@@ -153,7 +165,7 @@ public class AppointmentServiceImpl implements AppointmentService {
 
         lockEmployeeForBooking(businessId, appointment.getEmployee().getId());
 
-        Instant newEndAt = calculateEndAt(request.getStartAt(), appointment.getService());
+        Instant newEndAt = calculateEndAt(request.getStartAt(), appointment.getService(), unitsOf(appointment));
         assertBookable(appointment.getBusiness(), appointment.getEmployee(), appointment.getService(),
                 request.getStartAt(), newEndAt, appointment.getId());
 
@@ -233,7 +245,7 @@ public class AppointmentServiceImpl implements AppointmentService {
                 .orElseThrow(() -> new AppointmentNotFoundException("Cita no encontrada con id " + appointmentId));
         assertModifiableByCustomer(appointment);
 
-        Instant newEndAt = calculateEndAt(newStartAt, appointment.getService());
+        Instant newEndAt = calculateEndAt(newStartAt, appointment.getService(), unitsOf(appointment));
         AvailabilityReason reason = evaluateBookability(appointment.getBusiness(), appointment.getEmployee(),
                 appointment.getService(), newStartAt, newEndAt, appointment.getId());
         return reason == null ? AvailabilityCheck.AVAILABLE : AvailabilityCheck.unavailable(reason);
@@ -247,7 +259,7 @@ public class AppointmentServiceImpl implements AppointmentService {
         assertModifiableByCustomer(appointment);
         lockEmployeeForBooking(businessId, appointment.getEmployee().getId());
 
-        Instant newEndAt = calculateEndAt(newStartAt, appointment.getService());
+        Instant newEndAt = calculateEndAt(newStartAt, appointment.getService(), unitsOf(appointment));
         assertBookable(appointment.getBusiness(), appointment.getEmployee(), appointment.getService(),
                 newStartAt, newEndAt, appointment.getId());
 
@@ -281,6 +293,20 @@ public class AppointmentServiceImpl implements AppointmentService {
     @Override
     @Transactional(readOnly = true)
     public AvailabilityCheck checkAvailability(Long businessId, Long employeeId, Long serviceId, Instant startAt) {
+        return checkAvailability(businessId, employeeId, serviceId, startAt, 1);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean isAvailable(Long businessId, Long employeeId, Long serviceId, Instant startAt, int units) {
+        return checkAvailability(businessId, employeeId, serviceId, startAt, units).available();
+    }
+
+    /** Disponibilidad de {@code units} unidades seguidas del servicio (todo el tramo debe estar libre). */
+    @Override
+    @Transactional(readOnly = true)
+    public AvailabilityCheck checkAvailability(Long businessId, Long employeeId, Long serviceId, Instant startAt,
+                                               int units) {
         Business business = findActiveBusinessOrThrow(businessId);
         Optional<Employee> employee = employeeRepository.findByIdAndBusinessIdAndActiveTrue(employeeId, businessId);
         if (employee.isEmpty()) {
@@ -295,7 +321,7 @@ public class AppointmentServiceImpl implements AppointmentService {
                 return AvailabilityCheck.unavailable(AvailabilityReason.SERVICE_NOT_FOUND);
             }
             service = resolvedService.get();
-            endAt = calculateEndAt(startAt, service);
+            endAt = calculateEndAt(startAt, service, units);
         } else {
             endAt = startAt.plus(DEFAULT_AVAILABILITY_CHECK_DURATION_MINUTES, ChronoUnit.MINUTES);
         }
@@ -323,6 +349,7 @@ public class AppointmentServiceImpl implements AppointmentService {
             return List.of();
         }
 
+        int step = business.isSpaceRental() ? SPACE_RENTAL_SLOT_STEP_MINUTES : SLOT_STEP_MINUTES;
         ZoneId zoneId = resolveZoneId(business);
         List<Schedule> daySchedules = scheduleRepository.findByEmployeeIdAndDayOfWeekAndActiveTrueOrderByStartTimeAsc(
                 employeeId, date.getDayOfWeek());
@@ -332,7 +359,7 @@ public class AppointmentServiceImpl implements AppointmentService {
             int startMinuteOfDay = daySchedule.getStartTime().toSecondOfDay() / 60;
             int endMinuteOfDay = daySchedule.getEndTime().toSecondOfDay() / 60;
             for (int minuteOfDay = startMinuteOfDay; minuteOfDay + service.getDurationMinutes() <= endMinuteOfDay;
-                    minuteOfDay += SLOT_STEP_MINUTES) {
+                    minuteOfDay += step) {
                 LocalTime candidateTime = LocalTime.ofSecondOfDay(minuteOfDay * 60L);
                 Instant candidateStart = ZonedDateTime.of(date, candidateTime, zoneId).toInstant();
                 Instant candidateEnd = candidateStart.plus(service.getDurationMinutes(), ChronoUnit.MINUTES);
@@ -468,8 +495,30 @@ public class AppointmentServiceImpl implements AppointmentService {
                 .anyMatch(assignedService -> assignedService.getId().equals(service.getId()));
     }
 
-    private Instant calculateEndAt(Instant startAt, Service service) {
-        return startAt.plus(service.getDurationMinutes(), ChronoUnit.MINUTES);
+    private Instant calculateEndAt(Instant startAt, Service service, int units) {
+        return startAt.plus((long) service.getDurationMinutes() * units, ChronoUnit.MINUTES);
+    }
+
+    private static int unitsOf(Appointment appointment) {
+        return appointment.getUnits() != null ? appointment.getUnits() : 1;
+    }
+
+    /**
+     * Unidades pedidas (1 si no se indicó). Varias unidades solo en alquiler de espacios y hasta
+     * {@link #maxRentalUnits}.
+     */
+    private int resolveUnits(Business business, Integer requested) {
+        int units = requested != null ? requested : 1;
+        if (units < 1) {
+            throw new BusinessException("La cantidad de horas debe ser al menos 1");
+        }
+        if (units > 1 && !business.isSpaceRental()) {
+            throw new BusinessException("Solo los negocios de alquiler de espacios admiten varias horas por reserva");
+        }
+        if (units > maxRentalUnits) {
+            throw new BusinessException("Se pueden reservar hasta " + maxRentalUnits + " horas seguidas");
+        }
+        return units;
     }
 
     private boolean fitsWithinWorkingHours(Employee employee, Business business, Instant startAt, Instant endAt) {

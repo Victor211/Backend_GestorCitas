@@ -39,6 +39,9 @@ public class BusinessSettingsServiceImpl implements BusinessSettingsService {
 
         businessSettingsMapper.updateEntityFromRequest(request, business);
         business.setTimezone(zoneId.getId());
+        if (request.getBusinessType() != null) {
+            business.setBusinessType(request.getBusinessType());
+        }
 
         Business updated = businessRepository.save(business);
         return businessSettingsMapper.toResponse(updated);

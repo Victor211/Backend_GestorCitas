@@ -87,6 +87,7 @@ class PlatformBusinessListIntegrationTest {
 
         JsonNode item = findItem(businessId);
         assertThat(item.path("name").asText()).isEqualTo("Negocio uno " + suffix);
+        assertThat(item.path("businessType").asText()).isEqualTo("APPOINTMENTS");
         assertThat(item.path("owners")).hasSize(1);
         JsonNode owner = item.path("owners").get(0);
         assertThat(owner.path("firstName").asText()).isEqualTo("Ana");

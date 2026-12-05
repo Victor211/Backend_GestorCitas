@@ -43,6 +43,7 @@ import com.victor.appointmentmanager.api.shared.entity.Business;
 import com.victor.appointmentmanager.api.shared.repository.BusinessRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Pageable;
 
 import java.time.Instant;
@@ -116,6 +117,8 @@ public class ConversationServiceImpl implements ConversationService {
      */
     private static final String EMPLOYEE_NOT_FOUND_REPLY =
             "No encontré a ese profesional en nuestro equipo. ¿Podés confirmarme el nombre?";
+    private static final String SPACE_NOT_FOUND_REPLY =
+            "No encontré ese lugar. ¿Podés confirmarme el nombre?";
     // En estas respuestas el borrador ya se descartó: el ejemplo pide la reserva completa.
     private static final String BOOKING_FAILED_REPLY = ConversationReplyFormatter.withExample(
             "No pudimos completar la reserva en este momento. ¿Querés intentar con otro horario?",
@@ -335,6 +338,12 @@ public class ConversationServiceImpl implements ConversationService {
             state.setPendingStartAt(null);
         }
 
+        Optional<DispatchOutcome> units = applyUnitsFromMessage(business, state, message);
+        if (units.isPresent()) {
+            return finishFromOutcome(state, business, units.get(), ConversationIntent.BOOK_APPOINTMENT,
+                    DETERMINISTIC_CONFIDENCE);
+        }
+
         // Resolución determinista PRIMERO: si todavía no hay servicio elegido y el mensaje
         // coincide, exacto y normalizado, con un único Service activo, se resuelve sin pasar por
         // la IA — antes de que cualquier clasificación de intent (incluido un LIST_SERVICES mal
@@ -369,7 +378,7 @@ public class ConversationServiceImpl implements ConversationService {
         ParsedAiReply parsed = askAi(business, state, message);
 
         if (parsed.intent() == ConversationIntent.LIST_SERVICES) {
-            return finish(state, business, serviceCatalogReply(business.getId(), state),
+            return finish(state, business, serviceCatalogReply(business, state),
                     ConversationIntent.LIST_SERVICES, parsed.confidence(), null);
         }
 
@@ -434,7 +443,7 @@ public class ConversationServiceImpl implements ConversationService {
         if (chosen.isEmpty()) {
             List<Service> current = activeServices(business.getId());
             state.offerServices(current.stream().map(Service::getId).toList());
-            return Optional.of(finish(state, business, replyFormatter.serviceListAfterInvalidOption(current),
+            return Optional.of(finish(state, business, replyFormatter.serviceListAfterInvalidOption(business, current),
                     ConversationIntent.BOOK_APPOINTMENT, DETERMINISTIC_CONFIDENCE, null));
         }
 
@@ -445,10 +454,10 @@ public class ConversationServiceImpl implements ConversationService {
     }
 
     /** Arma el catálogo numerado y guarda la correspondencia número→serviceId que se mostró. */
-    private String serviceCatalogReply(Long businessId, ConversationState state) {
-        List<Service> services = activeServices(businessId);
+    private String serviceCatalogReply(Business business, ConversationState state) {
+        List<Service> services = activeServices(business.getId());
         state.offerServices(services.stream().map(Service::getId).toList());
-        return replyFormatter.serviceList(services);
+        return replyFormatter.serviceList(business, services);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -611,6 +620,9 @@ public class ConversationServiceImpl implements ConversationService {
         createRequest.setEmployeeId(state.getPendingEmployeeId());
         createRequest.setServiceId(state.getPendingServiceId());
         createRequest.setStartAt(state.getPendingStartAt());
+        if (state.getPendingUnits() != null) {
+            createRequest.setUnits(state.getPendingUnits());
+        }
 
         log.info("Confirmación positiva: revalidando y creando cita. businessId={}, customerId={}, "
                         + "employeeId={}, serviceId={}, startAt={}",
@@ -676,6 +688,15 @@ public class ConversationServiceImpl implements ConversationService {
                 Long rejectedId = state.getPendingEmployeeId();
                 state.setPendingEmployeeId(null);
                 state.setStage(ConversationStage.COLLECTING);
+                if (business.isSpaceRental()) {
+                    yield ConversationReplyFormatter.withExample(
+                            "Sin problema. ¿Qué lugar preferís?", employeesForService(business.getId(),
+                                    state.getPendingServiceId()).stream()
+                                    .filter(employee -> !employee.getId().equals(rejectedId))
+                                    .min(stableEmployeeOrder())
+                                    .map(employee -> "\"" + replyFormatter.employeeDisplayName(employee) + "\"")
+                                    .orElse("\"otro horario\""));
+                }
                 yield employeesForService(business.getId(), state.getPendingServiceId()).stream()
                         .filter(employee -> !employee.getId().equals(rejectedId))
                         .findFirst()
@@ -696,6 +717,11 @@ public class ConversationServiceImpl implements ConversationService {
      */
     private DispatchOutcome handleModification(Business business, ConversationState state, String message,
                                                Supplier<DispatchOutcome> whenNothingChanged) {
+        // "mejor 2 horas" cambia la cantidad, no la hora de inicio: se mira antes que una hora suelta.
+        Optional<DispatchOutcome> units = applyUnitsFromMessage(business, state, message);
+        if (units.isPresent()) {
+            return units.get();
+        }
         Optional<DispatchOutcome> bareTime = applyBareTime(business, state, message);
         if (bareTime.isPresent()) {
             return bareTime.get();
@@ -704,7 +730,7 @@ public class ConversationServiceImpl implements ConversationService {
         ParsedAiReply parsed = askAi(business, state, message);
 
         boolean mentionedChange = parsed.serviceName() != null || parsed.employeeName() != null
-                || parsed.startAtText() != null;
+                || parsed.startAtText() != null || (business.isSpaceRental() && parsed.hours() != null);
         if (!mentionedChange) {
             return whenNothingChanged.get();
         }
@@ -781,11 +807,17 @@ public class ConversationServiceImpl implements ConversationService {
         }
         if (!state.hasPendingService()) {
             // Mostrar el catálogo real (con precio) en vez de una pregunta genérica.
-            return DispatchOutcome.reply(serviceCatalogReply(business.getId(), state));
+            return DispatchOutcome.reply(serviceCatalogReply(business, state));
         }
         if (state.getPendingStartAt() == null) {
             // Sin fecha/hora todavía no tiene sentido preguntar profesional.
             return DispatchOutcome.reply(state.getPendingDate() != null ? ASK_TIME_REPLY : ASK_DATE_REPLY);
+        }
+        if (business.isSpaceRental() && state.getPendingUnits() == null) {
+            // Alquiler: el cliente elige por cuánto tiempo, antes de buscar un espacio libre.
+            return serviceRepository.findByIdAndBusinessIdAndActiveTrue(state.getPendingServiceId(), business.getId())
+                    .map(service -> DispatchOutcome.reply(replyFormatter.askUnits(service, maxRentalUnits)))
+                    .orElseGet(() -> DispatchOutcome.reply(BOOKING_FAILED_REPLY));
         }
 
         DispatchOutcome employeeIssue = resolveEmployeeForProposal(business, state);
@@ -809,7 +841,98 @@ public class ConversationServiceImpl implements ConversationService {
 
         state.setStage(ConversationStage.AWAITING_CONFIRMATION);
         return DispatchOutcome.reply(replyFormatter.confirmationQuestion(business, service.get(), employee.get(),
-                state.getPendingStartAt()));
+                state.getPendingStartAt(), unitsOf(state)));
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Cantidad de horas en alquiler de espacios
+    // ---------------------------------------------------------------------------------------
+
+    /** Máximo de horas (o bloques del tipo de espacio) seguidas; ver app.rental.max-units. */
+    @Value("${app.rental.max-units:6}")
+    private int maxRentalUnits = 6;
+
+    private static final Map<String, Integer> NUMBER_WORDS = Map.ofEntries(
+            Map.entry("un", 1), Map.entry("una", 1), Map.entry("uno", 1), Map.entry("dos", 2),
+            Map.entry("tres", 3), Map.entry("cuatro", 4), Map.entry("cinco", 5), Map.entry("seis", 6),
+            Map.entry("siete", 7), Map.entry("ocho", 8), Map.entry("nueve", 9), Map.entry("diez", 10),
+            Map.entry("once", 11), Map.entry("doce", 12));
+    private static final String AMOUNT = "(\\d{1,2}|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce)";
+    /** "3 horas", "por 2 horas", "mejor una hora", "durante dos horas". Exige la palabra "hora(s)". */
+    private static final Pattern UNITS_PHRASE = Pattern.compile(
+            "(?iu)^\\s*(?:(?:mejor|por|durante|son|que\\s+sean?|quiero|serian?|serían?)\\s+)*" + AMOUNT
+                    + "\\s+horas?\\s*[.!]?\\s*$");
+    /** Solo un número ("3"), aceptado únicamente cuando el bot acaba de preguntar la cantidad. */
+    private static final Pattern BARE_AMOUNT = Pattern.compile("(?iu)^\\s*" + AMOUNT + "\\s*[.!]?\\s*$");
+
+    private static int unitsOf(ConversationState state) {
+        return state.getPendingUnits() != null ? state.getPendingUnits() : 1;
+    }
+
+    /**
+     * Interpreta la cantidad de horas de un mensaje en alquiler de espacios. Un número solo vale
+     * únicamente si el bot está esperando esa respuesta: en otra etapa "3" puede ser una opción o una hora.
+     */
+    private Optional<Integer> unitsFromMessage(Business business, ConversationState state, String message) {
+        if (!business.isSpaceRental() || message == null) {
+            return Optional.empty();
+        }
+        Matcher phrase = UNITS_PHRASE.matcher(message);
+        if (phrase.matches()) {
+            return Optional.of(amountOf(phrase.group(1)));
+        }
+        boolean awaitingUnits = state.hasPendingService() && state.getPendingStartAt() != null
+                && state.getPendingUnits() == null;
+        Matcher bare = BARE_AMOUNT.matcher(message);
+        return awaitingUnits && bare.matches() ? Optional.of(amountOf(bare.group(1))) : Optional.empty();
+    }
+
+    private static int amountOf(String text) {
+        String lower = text.toLowerCase(Locale.ROOT);
+        return NUMBER_WORDS.getOrDefault(lower, lower.chars().allMatch(Character::isDigit) ? Integer.parseInt(lower) : 0);
+    }
+
+    /** Guarda la cantidad pedida si es válida; devuelve el mensaje de error si no lo es. */
+    private String applyUnits(ConversationState state, int units) {
+        if (units < 1 || units > maxRentalUnits) {
+            return replyFormatter.invalidUnits(maxRentalUnits);
+        }
+        state.setPendingUnits(units);
+        return null;
+    }
+
+    /** Aplica la cantidad de horas del mensaje y avanza el flujo; vacío si el mensaje no la trae. */
+    private Optional<DispatchOutcome> applyUnitsFromMessage(Business business, ConversationState state,
+                                                            String message) {
+        return unitsFromMessage(business, state, message).map(units -> {
+            String error = applyUnits(state, units);
+            return error != null ? DispatchOutcome.reply(error) : advanceBookingFlow(business, state);
+        });
+    }
+
+    /** Fin del tramo pedido: inicio más la duración del tipo de espacio por la cantidad de horas. */
+    private ZonedDateTime rangeEnd(Business business, ConversationState state) {
+        int minutes = serviceRepository.findByIdAndBusinessIdAndActiveTrue(state.getPendingServiceId(), business.getId())
+                .map(Service::getDurationMinutes).orElse(60);
+        return state.getPendingStartAt().plus((long) minutes * unitsOf(state), java.time.temporal.ChronoUnit.MINUTES)
+                .atZone(ZoneId.of(business.getTimezone()));
+    }
+
+    /**
+     * Consulta de disponibilidad; con una sola unidad usa la variante de siempre (la misma que usan los
+     * turnos), con varias exige que todo el tramo esté libre.
+     */
+    private boolean isFree(Business business, Long employeeId, Long serviceId, Instant startAt, int units) {
+        return units > 1
+                ? appointmentService.isAvailable(business.getId(), employeeId, serviceId, startAt, units)
+                : appointmentService.isAvailable(business.getId(), employeeId, serviceId, startAt);
+    }
+
+    private AvailabilityCheck availability(Business business, Long employeeId, Long serviceId, Instant startAt,
+                                           int units) {
+        return units > 1
+                ? appointmentService.checkAvailability(business.getId(), employeeId, serviceId, startAt, units)
+                : appointmentService.checkAvailability(business.getId(), employeeId, serviceId, startAt);
     }
 
     /**
@@ -826,16 +949,22 @@ public class ConversationServiceImpl implements ConversationService {
             Optional<Employee> chosen = employeeRepository.findByIdAndBusinessIdAndActiveTrue(
                     state.getPendingEmployeeId(), business.getId());
             if (chosen.isPresent()) {
-                boolean available = appointmentService.isAvailable(business.getId(), chosen.get().getId(),
-                        state.getPendingServiceId(), state.getPendingStartAt());
+                boolean available = isFree(business, chosen.get().getId(),
+                        state.getPendingServiceId(), state.getPendingStartAt(), unitsOf(state));
                 if (available) {
                     return null;
+                }
+                if (business.isSpaceRental()) {
+                    // Alquiler: el espacio es una preferencia, no un requisito. Si ese no está libre se
+                    // asigna otro del mismo tipo; la propuesta muestra cuál, y el cliente puede rechazarla.
+                    state.setPendingEmployeeId(null);
+                    return assignFreeEmployee(business, state);
                 }
                 // isAvailable ya confirmó que no puede reservarse; una segunda consulta (misma
                 // fuente de verdad, checkAvailability) trae el motivo exacto para no colapsar
                 // "ocupado"/"fuera de horario"/"no realiza el servicio" en un único mensaje genérico.
-                AvailabilityReason reason = appointmentService.checkAvailability(business.getId(), chosen.get().getId(),
-                        state.getPendingServiceId(), state.getPendingStartAt()).reason();
+                AvailabilityReason reason = availability(business, chosen.get().getId(),
+                        state.getPendingServiceId(), state.getPendingStartAt(), unitsOf(state)).reason();
                 String reply = describeUnavailability(business, chosen.get(), state.getPendingServiceId(),
                         reason, state.getPendingStartAt());
                 clearTimeKeepingDate(state, business);
@@ -849,14 +978,30 @@ public class ConversationServiceImpl implements ConversationService {
             // El empleado guardado ya no existe/está activo: se resuelve de nuevo abajo.
             state.setPendingEmployeeId(null);
         }
+        return assignFreeEmployee(business, state);
+    }
 
+    /**
+     * Elige entre los recursos libres para el servicio y horario del borrador. En alquiler de
+     * espacios se asigna el primero libre (orden estable por nombre) sin preguntar; en turnos, si hay
+     * varios profesionales libres, el cliente elige. {@code null} cuando quedó asignado.
+     */
+    private DispatchOutcome assignFreeEmployee(Business business, ConversationState state) {
         List<Employee> available = resolveAvailableEmployees(business, state.getPendingServiceId(),
-                state.getPendingStartAt());
+                state.getPendingStartAt(), unitsOf(state));
         if (available.isEmpty()) {
-            String reply = replyFormatter.noAvailabilityAt(
-                    state.getPendingStartAt().atZone(ZoneId.of(business.getTimezone())));
+            ZonedDateTime localStart = state.getPendingStartAt().atZone(ZoneId.of(business.getTimezone()));
+            String reply = unitsOf(state) > 1
+                    ? replyFormatter.noAvailabilityForRange(localStart, rangeEnd(business, state))
+                    : replyFormatter.noAvailabilityAt(localStart);
             clearTimeKeepingDate(state, business);
             return DispatchOutcome.reply(reply);
+        }
+        if (available.size() > 1 && business.isSpaceRental()) {
+            Employee first = available.stream().min(stableEmployeeOrder()).orElseThrow();
+            state.setPendingEmployeeId(first.getId());
+            rememberEmployee(state, first);
+            return null;
         }
         if (available.size() > 1) {
             return DispatchOutcome.reply(replyFormatter.multipleEmployeesReply(business, available,
@@ -933,17 +1078,21 @@ public class ConversationServiceImpl implements ConversationService {
                 : null;
         ZonedDateTime localStart = startAt.atZone(ZoneId.of(business.getTimezone()));
         AvailabilityReason resolvedReason = reason != null ? reason : AvailabilityReason.OVERLAPPING;
-        return replyFormatter.formatUnavailableReason(employee, service, resolvedReason, localStart);
+        return replyFormatter.formatUnavailableReason(business, employee, service, resolvedReason, localStart);
     }
 
     /** Empleados activos, habilitados para el servicio, y realmente libres en ese horario. */
     private List<Employee> resolveAvailableEmployees(Business business, Long serviceId, Instant startAt) {
+        return resolveAvailableEmployees(business, serviceId, startAt, 1);
+    }
+
+    private List<Employee> resolveAvailableEmployees(Business business, Long serviceId, Instant startAt, int units) {
         List<Employee> candidates = employeesForService(business.getId(), serviceId);
         if (candidates.isEmpty()) {
             return candidates;
         }
         return candidates.stream()
-                .filter(employee -> appointmentService.isAvailable(business.getId(), employee.getId(), serviceId, startAt))
+                .filter(employee -> isFree(business, employee.getId(), serviceId, startAt, units))
                 .toList();
     }
 
@@ -1001,7 +1150,7 @@ public class ConversationServiceImpl implements ConversationService {
         if (services.size() > 1) {
             state.setPendingServiceId(null);
             state.offerServices(services.stream().map(Service::getId).toList());
-            ambiguity = replyFormatter.ambiguousServiceList(services);
+            ambiguity = replyFormatter.ambiguousServiceList(business, services);
         } else if (services.size() == 1) {
             Long newServiceId = services.get(0).getId();
             boolean serviceActuallyChanged = !newServiceId.equals(state.getPendingServiceId());
@@ -1020,12 +1169,12 @@ public class ConversationServiceImpl implements ConversationService {
             List<Employee> employees = narrowDownEmployees(state,
                     findEmployeesByName(business.getId(), parsed.employeeName()));
             if (employees.isEmpty()) {
-                return employeeNotFoundReply(business.getId(), state.getPendingServiceId());
+                return employeeNotFoundReply(business, state.getPendingServiceId());
             }
             if (employees.size() > 1) {
                 state.setPendingEmployeeId(null);
                 if (ambiguity == null) {
-                    ambiguity = replyFormatter.ambiguousEmployees(employees);
+                    ambiguity = replyFormatter.ambiguousEmployees(business, employees);
                 }
             } else {
                 state.setPendingEmployeeId(employees.get(0).getId());
@@ -1036,6 +1185,13 @@ public class ConversationServiceImpl implements ConversationService {
             // "con él"/"el mismo"/etc.: el usuario se refiere al último profesional mencionado,
             // no a uno nuevo. No hace falta volver a preguntar el nombre.
             state.setPendingEmployeeId(state.getLastReferencedEmployeeId());
+        }
+
+        if (business.isSpaceRental() && parsed.hours() != null) {
+            String unitsIssue = applyUnits(state, parsed.hours());
+            if (unitsIssue != null) {
+                return unitsIssue;
+            }
         }
 
         if (parsed.startAtText() != null) {
@@ -1088,15 +1244,23 @@ public class ConversationServiceImpl implements ConversationService {
                 .orElse(SERVICE_NOT_FOUND_REPLY);
     }
 
-    private String employeeNotFoundReply(Long businessId, Long serviceId) {
+    private String employeeNotFoundReply(Business business, Long serviceId) {
+        boolean rental = business.isSpaceRental();
+        String reply = rental ? SPACE_NOT_FOUND_REPLY : EMPLOYEE_NOT_FOUND_REPLY;
         List<Employee> candidates = serviceId != null
-                ? employeesForService(businessId, serviceId)
-                : activeEmployees(businessId);
+                ? employeesForService(business.getId(), serviceId)
+                : activeEmployees(business.getId());
         return candidates.stream()
-                .findFirst()
-                .map(employee -> ConversationReplyFormatter.withExample(EMPLOYEE_NOT_FOUND_REPLY,
-                        "\"con " + replyFormatter.employeeDisplayName(employee) + "\""))
-                .orElse(EMPLOYEE_NOT_FOUND_REPLY);
+                .min(stableEmployeeOrder())
+                .map(employee -> ConversationReplyFormatter.withExample(reply,
+                        "\"" + (rental ? "" : "con ") + replyFormatter.employeeDisplayName(employee) + "\""))
+                .orElse(reply);
+    }
+
+    /** Orden fijo de los recursos (por nombre, luego id): la base no garantiza ninguno. */
+    private Comparator<Employee> stableEmployeeOrder() {
+        return Comparator.comparing((Employee employee) -> normalizeForNameMatch(replyFormatter.employeeDisplayName(employee)))
+                .thenComparing(Employee::getId);
     }
 
     /** Entero solo (opcionalmente con "." o ")" final), p. ej. "2", "2.", "2)". */
@@ -1225,7 +1389,7 @@ public class ConversationServiceImpl implements ConversationService {
 
         if (state.getPendingStartAt() != null && !state.hasPendingEmployee() && state.hasPendingService()) {
             List<Employee> available = resolveAvailableEmployees(business, state.getPendingServiceId(),
-                    state.getPendingStartAt());
+                    state.getPendingStartAt(), unitsOf(state));
             if (available.size() == 1) {
                 state.setPendingEmployeeId(available.get(0).getId());
                 rememberEmployee(state, available.get(0));
@@ -1248,10 +1412,10 @@ public class ConversationServiceImpl implements ConversationService {
                         .map(Service::getName).orElse(null)
                 : null;
 
-        boolean available = appointmentService.isAvailable(business.getId(), employee.get().getId(), serviceId,
-                state.getPendingStartAt());
+        boolean available = isFree(business, employee.get().getId(), serviceId,
+                state.getPendingStartAt(), unitsOf(state));
         ZonedDateTime localStart = state.getPendingStartAt().atZone(ZoneId.of(business.getTimezone()));
-        String reply = replyFormatter.availabilityAnswer(employee.get(), available, localStart, serviceName);
+        String reply = replyFormatter.availabilityAnswer(business, employee.get(), available, localStart, serviceName);
 
         return finish(state, business, reply, ConversationIntent.CHECK_AVAILABILITY, parsed.confidence(), null);
     }
@@ -1300,10 +1464,21 @@ public class ConversationServiceImpl implements ConversationService {
             slotsByEmployee.put(employee, slots);
         }
 
-        String reply = candidates.size() <= 1
-                ? replyFormatter.formatAvailabilityList(business, service.get(),
-                        slotsByEmployee.values().stream().findFirst().orElse(List.of()), queryLimit)
-                : replyFormatter.formatEmployeeAvailability(business, service.get(), slotsByEmployee, queryLimit);
+        String reply;
+        if (business.isSpaceRental() && candidates.size() > 1) {
+            // Alquiler: al cliente le importa el horario, no qué espacio. Se muestra cada horario en el
+            // que haya al menos un lugar libre; el espacio se asigna al confirmar.
+            List<Instant> anyFree = slotsByEmployee.values().stream().flatMap(List::stream)
+                    .distinct().sorted().toList();
+            boolean partial = slotsByEmployee.values().stream().anyMatch(slots -> slots.size() >= queryLimit);
+            reply = replyFormatter.formatAvailabilityList(business, service.get(), anyFree,
+                    partial ? anyFree.size() : Integer.MAX_VALUE);
+        } else if (candidates.size() <= 1) {
+            reply = replyFormatter.formatAvailabilityList(business, service.get(),
+                    slotsByEmployee.values().stream().findFirst().orElse(List.of()), queryLimit);
+        } else {
+            reply = replyFormatter.formatEmployeeAvailability(business, service.get(), slotsByEmployee, queryLimit);
+        }
 
         return finish(state, business, reply, ConversationIntent.CHECK_AVAILABILITY, parsed.confidence(), null);
     }
@@ -1820,7 +1995,7 @@ public class ConversationServiceImpl implements ConversationService {
             return parsed;
         }
         return new ParsedAiReply(parsed.intent(), parsed.confidence(), parsed.serviceName(), parsed.employeeName(),
-                startAt, parsed.appointmentId(), parsed.reply());
+                startAt, parsed.appointmentId(), parsed.reply(), parsed.hours());
     }
 
     /**
@@ -1904,12 +2079,20 @@ public class ConversationServiceImpl implements ConversationService {
         List<Service> services = activeServices(business.getId());
         List<Schedule> schedules = scheduleRepository.findActiveByBusiness(business.getId(), null, null);
 
+        boolean rental = business.isSpaceRental();
         StringBuilder context = new StringBuilder("Negocio: ").append(business.getName()).append('\n');
+        if (rental) {
+            context.append("Este negocio alquila espacios (canchas, salones), no da turnos con profesionales. "
+                    + "Cada opción de la lista es un tipo de espacio que se reserva por la duración indicada; "
+                    + "SERVICE_NAME es ese tipo de espacio. El espacio puntual lo asigna el sistema: completá "
+                    + "EMPLOYEE_NAME solo si el cliente nombra uno concreto (ej. \"la cancha 2\"). "
+                    + "No hables de profesionales.\n");
+        }
 
         if (services.isEmpty()) {
-            context.append("Todavía no hay servicios cargados.\n");
+            context.append(rental ? "Todavía no hay espacios cargados.\n" : "Todavía no hay servicios cargados.\n");
         } else {
-            context.append("Servicios disponibles:\n");
+            context.append(rental ? "Espacios disponibles para reservar:\n" : "Servicios disponibles:\n");
             context.append(services.stream()
                     .map(service -> "- " + service.getName() + " (" + service.getDurationMinutes()
                             + " minutos, " + guaraniAmountFormatter.format(service.getPrice()) + ")")
@@ -1920,10 +2103,10 @@ public class ConversationServiceImpl implements ConversationService {
         if (schedules.isEmpty()) {
             context.append("Todavía no hay horarios de atención cargados.\n");
         } else {
-            context.append("Horarios de atención por empleado:\n");
+            context.append(rental ? "Horarios de cada espacio:\n" : "Horarios de atención por empleado:\n");
             context.append(schedules.stream()
-                    .map(schedule -> "- " + schedule.getEmployee().getFirstName() + " "
-                            + schedule.getEmployee().getLastName() + ": " + schedule.getDayOfWeek() + " "
+                    .map(schedule -> "- " + replyFormatter.employeeDisplayName(schedule.getEmployee()) + ": "
+                            + schedule.getDayOfWeek() + " "
                             + schedule.getStartTime() + " a " + schedule.getEndTime())
                     .collect(Collectors.joining("\n")));
             context.append('\n');
@@ -1949,8 +2132,9 @@ public class ConversationServiceImpl implements ConversationService {
 
         if (state.hasPendingEmployee()) {
             employeeRepository.findByIdAndBusinessIdAndActiveTrue(state.getPendingEmployeeId(), business.getId())
-                    .ifPresent(employee -> lines.add("- Profesional ya elegido: " + replyFormatter.employeeDisplayName(employee)));
-        } else if (state.getLastReferencedEmployeeName() != null) {
+                    .ifPresent(employee -> lines.add((business.isSpaceRental() ? "- Espacio ya asignado: "
+                            : "- Profesional ya elegido: ") + replyFormatter.employeeDisplayName(employee)));
+        } else if (state.getLastReferencedEmployeeName() != null && !business.isSpaceRental()) {
             lines.add("- Último profesional del que se habló (si el cliente dice \"con él\"/\"con ella\"/"
                     + "\"el mismo\", se refiere a esta persona): " + state.getLastReferencedEmployeeName());
         }
@@ -1958,6 +2142,9 @@ public class ConversationServiceImpl implements ConversationService {
         if (state.getPendingStartAt() != null) {
             ZonedDateTime local = state.getPendingStartAt().atZone(ZoneId.of(business.getTimezone()));
             lines.add("- Fecha y hora ya definidas: " + replyFormatter.describeDate(local));
+            if (state.getPendingUnits() != null) {
+                lines.add("- Cantidad de horas ya definida: " + state.getPendingUnits());
+            }
         } else if (state.getPendingDate() != null) {
             lines.add("- Fecha ya definida (todavía falta la hora): "
                     + replyFormatter.describeDateOnly(state.getPendingDate(), ZoneId.of(business.getTimezone())));
@@ -1996,7 +2183,8 @@ public class ConversationServiceImpl implements ConversationService {
                 valueOrNull(fields.get("EMPLOYEE_NAME")),
                 valueOrNull(fields.get("START_AT")),
                 parseLong(fields.get("APPOINTMENT_ID")),
-                reply.isBlank() ? DEFAULT_REPLY : reply);
+                reply.isBlank() ? DEFAULT_REPLY : reply,
+                parseUnits(fields.get("HOURS")));
     }
 
     private ConversationIntent parseIntent(String value) {
@@ -2028,6 +2216,12 @@ public class ConversationServiceImpl implements ConversationService {
         return value.trim();
     }
 
+    /** Campo HOURS de la IA: un entero, o null si no lo indicó (NONE, vacío o no numérico). */
+    private Integer parseUnits(String value) {
+        Long parsed = parseLong(value);
+        return parsed != null && parsed > 0 && parsed <= Integer.MAX_VALUE ? parsed.intValue() : null;
+    }
+
     private Long parseLong(String value) {
         String cleaned = valueOrNull(value);
         if (cleaned == null) {
@@ -2046,7 +2240,8 @@ public class ConversationServiceImpl implements ConversationService {
     }
 
     private record ParsedAiReply(ConversationIntent intent, double confidence, String serviceName,
-                                  String employeeName, String startAtText, Long appointmentId, String reply) {
+                                  String employeeName, String startAtText, Long appointmentId, String reply,
+                                  Integer hours) {
     }
 
     /**

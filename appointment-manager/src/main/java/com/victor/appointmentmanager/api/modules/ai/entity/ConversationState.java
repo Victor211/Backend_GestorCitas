@@ -67,6 +67,10 @@ public class ConversationState extends BaseEntity {
     @Column(name = "pending_start_at")
     private Instant pendingStartAt;
 
+    /** Horas (o bloques del tipo de espacio) pedidas en una reserva de alquiler; null si aún no se indicó. */
+    @Column(name = "pending_units")
+    private Integer pendingUnits;
+
     /**
      * Último Employee mencionado o resuelto en la conversación (por nombre explícito,
      * auto-asignación sin ambigüedad, o consulta de disponibilidad), aunque todavía no sea el
@@ -200,6 +204,7 @@ public class ConversationState extends BaseEntity {
     }
 
     public void clearBookingDraft() {
+        this.pendingUnits = null;
         this.offeredServiceIds = null;
         this.pendingServiceId = null;
         this.pendingEmployeeId = null;

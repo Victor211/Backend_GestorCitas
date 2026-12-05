@@ -200,46 +200,156 @@ public class ConversationReplyFormatter {
      * cliente es la posición en ella, nunca un id de base de datos.
      */
     public String serviceList(List<Service> services) {
-        return serviceList(services, "Claro 😊 Estos son nuestros servicios:");
+        return serviceList(null, services);
+    }
+
+    public String serviceList(Business business, List<Service> services) {
+        return serviceList(business, services, isRental(business)
+                ? "Claro 😊 Estos son nuestros espacios:" : "Claro 😊 Estos son nuestros servicios:");
     }
 
     /** Igual que {@link #serviceList(List)} pero tras una opción numérica que ya no es válida. */
     public String serviceListAfterInvalidOption(List<Service> services) {
-        return serviceList(services, "Esa opción no está disponible. Estos son nuestros servicios:");
+        return serviceListAfterInvalidOption(null, services);
+    }
+
+    public String serviceListAfterInvalidOption(Business business, List<Service> services) {
+        return serviceList(business, services, "Esa opción no está disponible. " + (isRental(business)
+                ? "Estos son nuestros espacios:" : "Estos son nuestros servicios:"));
     }
 
     /** Catálogo acotado a los servicios que coinciden con lo que escribió el cliente. */
     public String ambiguousServiceList(List<Service> services) {
-        return serviceList(services, "Hay varios servicios que coinciden:");
+        return ambiguousServiceList(null, services);
     }
 
-    /** Varios profesionales coinciden con el nombre indicado. */
+    public String ambiguousServiceList(Business business, List<Service> services) {
+        return serviceList(business, services, isRental(business)
+                ? "Hay varios espacios que coinciden:" : "Hay varios servicios que coinciden:");
+    }
+
+    /** Varios profesionales (o espacios) coinciden con el nombre indicado. */
     public String ambiguousEmployees(List<Employee> candidates) {
-        String names = joinWithAnd(candidates.stream().map(this::employeeDisplayName).toList());
-        return withExample("Hay más de un profesional con ese nombre: " + names + ". ¿Con cuál preferís?",
-                "\"con " + employeeDisplayName(candidates.get(0)) + "\"");
+        return ambiguousEmployees(null, candidates);
     }
 
-    private String serviceList(List<Service> services, String intro) {
-        if (services.isEmpty()) {
-            return NO_SERVICES_REPLY;
+    public String ambiguousEmployees(Business business, List<Employee> candidates) {
+        String names = joinWithAnd(candidates.stream().map(this::employeeDisplayName).toList());
+        String first = employeeDisplayName(candidates.get(0));
+        if (isRental(business)) {
+            return withExample("Hay más de un lugar con ese nombre: " + names + ". ¿Cuál preferís?",
+                    "\"" + first + "\"");
         }
+        return withExample("Hay más de un profesional con ese nombre: " + names + ". ¿Con cuál preferís?",
+                "\"con " + first + "\"");
+    }
+
+    private String serviceList(Business business, List<Service> services, String intro) {
+        if (services.isEmpty()) {
+            return isRental(business) ? "Por el momento no tenemos espacios cargados." : NO_SERVICES_REPLY;
+        }
+        boolean rental = isRental(business);
         String lines = IntStream.range(0, services.size())
                 .mapToObj(i -> (i + 1) + ". " + services.get(i).getName() + " — "
-                        + guaraniAmountFormatter.format(services.get(i).getPrice()))
+                        + guaraniAmountFormatter.format(services.get(i).getPrice())
+                        + (rental ? perUnit(services.get(i).getDurationMinutes()) : ""))
                 .collect(Collectors.joining("\n"));
-        return withExample(intro + "\n\n" + lines
-                        + "\n\n¿Cuál te gustaría reservar?\nRespondé con el número de la opción o el nombre del servicio.",
-                "\"1\" o \"" + services.get(0).getName() + "\"");
+        String ask = rental
+                ? "\n\n¿Qué te gustaría reservar?\nRespondé con el número de la opción o el nombre."
+                : "\n\n¿Cuál te gustaría reservar?\nRespondé con el número de la opción o el nombre del servicio.";
+        return withExample(intro + "\n\n" + lines + ask, "\"1\" o \"" + services.get(0).getName() + "\"");
     }
 
     public String confirmationQuestion(Business business, Service service, Employee employee, Instant startAt) {
+        return confirmationQuestion(business, service, employee, startAt, 1);
+    }
+
+    /** En alquiler muestra el tramo completo ("de 18:00 a 21:00"), las horas y el total. */
+    public String confirmationQuestion(Business business, Service service, Employee employee, Instant startAt,
+                                       int units) {
         ZonedDateTime localStart = startAt.atZone(ZoneId.of(business.getTimezone()));
-        return employeeDisplayName(employee) + " está disponible " + describeDate(localStart)
-                + " a las " + LOCAL_TIME_FORMATTER.format(localStart) + " para " + service.getName()
-                + " por " + guaraniAmountFormatter.format(service.getPrice()) + ". ¿Confirmás?\n\nRespondé con Sí o No."
+        String when = describeDate(localStart) + " a las " + LOCAL_TIME_FORMATTER.format(localStart);
+        String proposal;
+        if (isRental(business)) {
+            int totalMinutes = service.getDurationMinutes() * units;
+            ZonedDateTime localEnd = localStart.plusMinutes(totalMinutes);
+            proposal = "Tenemos lugar para " + service.getName() + " " + describeDate(localStart) + " de "
+                    + LOCAL_TIME_FORMATTER.format(localStart) + " a " + LOCAL_TIME_FORMATTER.format(localEnd)
+                    + " en " + employeeDisplayName(employee) + " (" + durationText(totalMinutes) + ") por "
+                    + guaraniAmountFormatter.format(service.getPrice().multiply(java.math.BigDecimal.valueOf(units)));
+        } else {
+            proposal = employeeDisplayName(employee) + " está disponible " + when + " para " + service.getName()
+                    + " por " + guaraniAmountFormatter.format(service.getPrice());
+        }
+        return proposal + ". ¿Confirmás?\n\nRespondé con Sí o No."
                 + "\n\nPor ejemplo: \"sí\" para reservar, \"no\" para cancelar o \"mejor a las "
                 + exampleTime(localStart) + "\" para cambiar la hora.";
+    }
+
+    /** Pregunta cuántas horas (o bloques del tipo de espacio) quiere reservar el cliente. */
+    public String askUnits(Service service, int maxUnits) {
+        String price = guaraniAmountFormatter.format(service.getPrice());
+        if (service.getDurationMinutes() != null && service.getDurationMinutes() == 60) {
+            return withExample("¿Por cuántas horas? Cada hora cuesta " + price + " (hasta " + maxUnits + " horas).",
+                    "\"2\" o \"2 horas\"");
+        }
+        return withExample("¿Cuántos turnos de " + durationText(service.getDurationMinutes()) + " querés? Cada uno cuesta "
+                + price + " (hasta " + maxUnits + ").", "\"2\"");
+    }
+
+    public String invalidUnits(int maxUnits) {
+        return withExample("Se puede reservar entre 1 y " + maxUnits + " horas seguidas. ¿Por cuántas horas?",
+                "\"2 horas\"");
+    }
+
+    /** Ningún espacio está libre durante todo el tramo pedido. */
+    public String noAvailabilityForRange(ZonedDateTime localStart, ZonedDateTime localEnd) {
+        return withExample("No hay ningún lugar libre " + describeDate(localStart) + " de "
+                        + LOCAL_TIME_FORMATTER.format(localStart) + " a " + LOCAL_TIME_FORMATTER.format(localEnd)
+                        + ". ¿Querés probar otro horario o menos horas?",
+                "\"a las " + exampleTime(localStart) + "\" o \"1 hora\"");
+    }
+
+    /** {@code true} si el negocio alquila espacios (canchas, salones) en vez de dar turnos. */
+    public static boolean isRental(Business business) {
+        return business != null && business.isSpaceRental();
+    }
+
+    /** " por hora" o " cada 1 h 30 min": unidad de cobro de un tipo de espacio. */
+    private static String perUnit(Integer minutes) {
+        return minutes != null && minutes == 60 ? " por hora" : " cada " + durationText(minutes);
+    }
+
+    /** "1 hora", "2 horas", "1 h 30 min", "45 min". */
+    public static String durationText(Integer minutes) {
+        if (minutes == null) {
+            return "";
+        }
+        int hours = minutes / 60;
+        int rest = minutes % 60;
+        if (hours == 0) {
+            return rest + " min";
+        }
+        if (rest == 0) {
+            return hours + (hours == 1 ? " hora" : " horas");
+        }
+        return hours + " h " + rest + " min";
+    }
+
+    /** "mañana de 18:00 a 21:00" (o "mañana a las 18:00" si no se conoce el fin). */
+    private String rentalWhen(Business business, AppointmentResponse appointment) {
+        ZoneId zone = ZoneId.of(business.getTimezone());
+        ZonedDateTime start = appointment.getStartAt().atZone(zone);
+        if (appointment.getEndAt() == null) {
+            return describeDate(start) + " a las " + LOCAL_TIME_FORMATTER.format(start);
+        }
+        return describeDate(start) + " de " + LOCAL_TIME_FORMATTER.format(start) + " a "
+                + LOCAL_TIME_FORMATTER.format(appointment.getEndAt().atZone(zone));
+    }
+
+    /** Une el servicio con el recurso: "con Juan Gómez" para un turno, "en Cancha 1" para un espacio. */
+    private String withResource(Business business, String resourceName) {
+        return (isRental(business) ? " en " : " con ") + resourceName;
     }
 
     /**
@@ -251,10 +361,17 @@ public class ConversationReplyFormatter {
         ZonedDateTime localStart = response.getStartAt().atZone(ZoneId.of(business.getTimezone()));
         String customerFirstName = firstNameOf(response.getCustomerName());
 
-        return "✅ Listo" + (customerFirstName != null ? ", " + customerFirstName : "") + ". Tu "
-                + response.getServiceName() + " con " + response.getEmployeeName()
-                + " quedó confirmado para " + describeDate(localStart)
-                + " a las " + LOCAL_TIME_FORMATTER.format(localStart) + ".";
+        String greeting = "✅ Listo" + (customerFirstName != null ? ", " + customerFirstName : "") + ". ";
+        String when = describeDate(localStart) + " a las " + LOCAL_TIME_FORMATTER.format(localStart) + ".";
+        if (isRental(business)) {
+            String total = response.getTotalPrice() != null
+                    ? " Total: " + guaraniAmountFormatter.format(response.getTotalPrice()) + "." : "";
+            return greeting + "Tu reserva de " + response.getServiceName() + withResource(business,
+                    response.getEmployeeName()) + " quedó confirmada para " + rentalWhen(business, response) + "."
+                    + total;
+        }
+        return greeting + "Tu " + response.getServiceName() + " con " + response.getEmployeeName()
+                + " quedó confirmado para " + when;
     }
 
     // ---------------------------------------------------------------------------------------
@@ -265,7 +382,11 @@ public class ConversationReplyFormatter {
 
     private String describeAppointment(Business business, AppointmentResponse appointment) {
         ZonedDateTime local = appointment.getStartAt().atZone(ZoneId.of(business.getTimezone()));
-        return appointment.getServiceName() + " con " + appointment.getEmployeeName() + " "
+        if (isRental(business)) {
+            return appointment.getServiceName() + withResource(business, appointment.getEmployeeName()) + " "
+                    + rentalWhen(business, appointment);
+        }
+        return appointment.getServiceName() + withResource(business, appointment.getEmployeeName()) + " "
                 + describeDate(local) + " a las " + LOCAL_TIME_FORMATTER.format(local);
     }
 
@@ -328,8 +449,12 @@ public class ConversationReplyFormatter {
                 "\"con " + employeeDisplayName(candidates.get(0)) + "\"");
     }
 
+    /** Nombre completo; un espacio (cancha, salón) suele no tener apellido. */
     public String employeeDisplayName(Employee employee) {
-        return employee.getFirstName() + " " + employee.getLastName();
+        String lastName = employee.getLastName();
+        return lastName == null || lastName.isBlank()
+                ? employee.getFirstName()
+                : employee.getFirstName() + " " + lastName;
     }
 
     /**
@@ -341,6 +466,14 @@ public class ConversationReplyFormatter {
      */
     public String formatUnavailableReason(Employee employee, Service service, AvailabilityReason reason,
                                            ZonedDateTime localStart) {
+        return formatUnavailableReason(null, employee, service, reason, localStart);
+    }
+
+    public String formatUnavailableReason(Business business, Employee employee, Service service,
+                                           AvailabilityReason reason, ZonedDateTime localStart) {
+        if (isRental(business)) {
+            return rentalUnavailableReason(employee, service, reason, localStart);
+        }
         String time = LOCAL_TIME_FORMATTER.format(localStart);
         String dateDesc = describeDate(localStart);
         String name = employeeDisplayName(employee);
@@ -356,6 +489,28 @@ public class ConversationReplyFormatter {
             case EMPLOYEE_CANNOT_PERFORM_SERVICE -> name + " no realiza "
                     + (service != null ? service.getName() : "ese servicio")
                     + ". ¿Querés ver qué profesionales están disponibles para ese servicio?";
+            case IN_PAST -> "Esa hora ya pasó. ¿Querés elegir otro horario?";
+            case EMPLOYEE_NOT_FOUND, SERVICE_NOT_FOUND ->
+                    name + " no está disponible en este momento. ¿Querés probar otro horario?";
+        };
+        return withExample(question, example);
+    }
+
+    /** Igual que {@link #formatUnavailableReason}, para un espacio pedido por su nombre. */
+    private String rentalUnavailableReason(Employee space, Service service, AvailabilityReason reason,
+                                           ZonedDateTime localStart) {
+        String when = describeDate(localStart) + " a las " + LOCAL_TIME_FORMATTER.format(localStart);
+        String name = employeeDisplayName(space);
+        String example = reason == AvailabilityReason.IN_PAST
+                ? "\"mañana a las 15\""
+                : "\"" + exampleTime(localStart) + "\"";
+        String question = switch (reason) {
+            case OVERLAPPING -> name + " ya está reservado " + when + ". ¿Querés elegir otro horario?";
+            case OUTSIDE_SCHEDULE -> name + " no está habilitado " + when
+                    + ". ¿Querés ver otros horarios disponibles?";
+            case EMPLOYEE_CANNOT_PERFORM_SERVICE -> name + " no se usa para "
+                    + (service != null ? service.getName() : "eso")
+                    + ". ¿Querés que busque otro lugar libre?";
             case IN_PAST -> "Esa hora ya pasó. ¿Querés elegir otro horario?";
             case EMPLOYEE_NOT_FOUND, SERVICE_NOT_FOUND ->
                     name + " no está disponible en este momento. ¿Querés probar otro horario?";
@@ -505,8 +660,21 @@ public class ConversationReplyFormatter {
 
     /** Respuesta directa de sí/no para una consulta puntual de disponibilidad (intent CHECK_AVAILABILITY). */
     public String availabilityAnswer(Employee employee, boolean available, ZonedDateTime localStart, String serviceName) {
+        return availabilityAnswer(null, employee, available, localStart, serviceName);
+    }
+
+    public String availabilityAnswer(Business business, Employee employee, boolean available,
+                                     ZonedDateTime localStart, String serviceName) {
         String time = LOCAL_TIME_FORMATTER.format(localStart);
         String serviceSuffix = serviceName != null ? " para " + serviceName : "";
+        if (isRental(business)) {
+            String name = employeeDisplayName(employee);
+            return available
+                    ? withExample("Sí, " + name + " está libre " + describeDate(localStart) + " a las " + time
+                            + serviceSuffix + ". ¿Quieres reservar?", "\"sí\" para reservar o \"no\" para descartarlo.")
+                    : withExample(name + " no está libre a las " + time + ". ¿Quieres que te muestre otro horario?",
+                            "\"a las " + exampleTime(localStart) + "\"");
+        }
         if (available) {
             return withExample("Sí, " + employee.getFirstName() + " está disponible " + describeDate(localStart)
                     + " a las " + time + serviceSuffix + ". ¿Quieres reservar?",

@@ -93,6 +93,12 @@ public interface AppointmentService {
      */
     AvailabilityCheck checkAvailability(Long businessId, Long employeeId, Long serviceId, Instant startAt);
 
+    /** Igual que {@link #isAvailable(Long, Long, Long, Instant)} para {@code units} unidades seguidas del servicio. */
+    boolean isAvailable(Long businessId, Long employeeId, Long serviceId, Instant startAt, int units);
+
+    /** Igual que {@link #checkAvailability(Long, Long, Long, Instant)} para {@code units} unidades seguidas. */
+    AvailabilityCheck checkAvailability(Long businessId, Long employeeId, Long serviceId, Instant startAt, int units);
+
     /**
      * Horarios de inicio realmente libres para un empleado, servicio y fecha concretos: aplica
      * exactamente las mismas reglas que {@link #checkAvailability} (horario laboral, duración real
