@@ -4,6 +4,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.victor.appointmentmanager.api.modules.auth.dto.request.RegisterRequest;
 import com.victor.appointmentmanager.api.modules.settings.dto.request.UpdateBusinessSettingsRequest;
+import com.victor.appointmentmanager.api.shared.entity.Business;
+import com.victor.appointmentmanager.api.shared.enums.WhatsAppProvider;
+import com.victor.appointmentmanager.api.shared.repository.BusinessRepository;
+
+import static org.assertj.core.api.Assertions.assertThat;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -44,6 +49,9 @@ class BusinessSettingsControllerIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private BusinessRepository businessRepository;
 
     private String token;
 
@@ -95,6 +103,25 @@ class BusinessSettingsControllerIntegrationTest {
                 .andExpect(jsonPath("$.data.timezone").value("America/Asuncion"))
                 .andExpect(jsonPath("$.data.whatsappConfigured").value(false))
                 .andExpect(jsonPath("$.data.id").exists());
+    }
+
+    @Test
+    void ownerCannotChangeTheWhatsAppProviderOrSenderPhone() throws Exception {
+        String body = """
+                {"name":"Peluquería Elegance","timezone":"America/Asuncion",
+                 "whatsappProvider":"YCLOUD","whatsappSenderPhone":"+595981999999"}""";
+
+        String response = mockMvc.perform(put("/api/settings/business")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        Business stored = businessRepository
+                .findById(objectMapper.readTree(response).path("data").path("id").asLong())
+                .orElseThrow();
+        assertThat(stored.getWhatsappProvider()).isEqualTo(WhatsAppProvider.META);
+        assertThat(stored.getWhatsappSenderPhone()).isNull();
     }
 
     @Test

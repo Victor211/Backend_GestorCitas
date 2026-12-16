@@ -178,6 +178,8 @@ Authorization: Bearer <accessToken>
 | `WHATSAPP_BASE_URL` | Host base de la Graph API. Ejemplo conceptual: `https://graph.facebook.com`. Sin valor por defecto. |
 | `WHATSAPP_CONNECT_TIMEOUT_MS` / `WHATSAPP_READ_TIMEOUT_MS` | Opcionales. Timeouts del cliente HTTP hacia Meta, en milisegundos. Por defecto `5000` / `15000`. |
 | `WHATSAPP_CONVERSATION_TIMEOUT_MINUTES` | Opcional. Minutos de inactividad tras los cuales se considera abandonada una conversación (`ConversationState`) y se limpia su borrador de reserva. Por defecto `30`. No es un secreto. |
+| `YCLOUD_API_KEY` / `YCLOUD_WEBHOOK_SECRET` | Opcionales. Credenciales de YCloud (proveedor alternativo de WhatsApp). Sin ellas el backend arranca igual. Requiere `docs/sql/gs_yc_002_whatsapp_provider.sql`. |
+| `YCLOUD_BASE_URL` | Opcional. Por defecto `https://api.ycloud.com/v2`. |
 
 **Ninguna de estas variables tiene un valor real en este repositorio.** No subas tokens ni secrets reales a ningún archivo versionado.
 

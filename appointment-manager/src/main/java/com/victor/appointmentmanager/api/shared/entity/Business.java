@@ -1,6 +1,12 @@
 package com.victor.appointmentmanager.api.shared.entity;
 
 import com.victor.appointmentmanager.api.common.entity.AuditableEntity;
+import com.victor.appointmentmanager.api.common.util.E164;
+import com.victor.appointmentmanager.api.shared.enums.WhatsAppProvider;
+import jakarta.persistence.UniqueConstraint;
+import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.persistence.Column;
 import com.victor.appointmentmanager.api.shared.enums.BusinessType;
 import jakarta.persistence.Entity;
@@ -20,7 +26,9 @@ import lombok.Setter;
 @NoArgsConstructor
 @AllArgsConstructor
 @Entity
-@Table(name = "businesses")
+@Table(name = "businesses",
+        uniqueConstraints = @UniqueConstraint(name = "uk_businesses_whatsapp_sender_phone",
+                columnNames = "whatsapp_sender_phone"))
 public class Business extends AuditableEntity {
 
     @NotBlank
@@ -48,6 +56,26 @@ public class Business extends AuditableEntity {
 
     @Column
     private String whatsappBusinessAccountId;
+
+    @NotNull
+    @Enumerated(EnumType.STRING)
+    @Column(name = "whatsapp_provider", nullable = false, length = 10,
+            columnDefinition = "varchar(10) default 'META' not null")
+    private WhatsAppProvider whatsappProvider = WhatsAppProvider.META;
+
+    /** Número emisor en YCloud, en formato E.164. Los negocios de Meta no lo necesitan. */
+    @Pattern(regexp = E164.REGEX)
+    @Column(name = "whatsapp_sender_phone", length = 16)
+    private String whatsappSenderPhone;
+
+    public void setWhatsappSenderPhone(String whatsappSenderPhone) {
+        this.whatsappSenderPhone = E164.normalize(whatsappSenderPhone);
+    }
+
+    @AssertTrue(message = "Un negocio con proveedor YCLOUD requiere whatsappSenderPhone")
+    public boolean isWhatsappSenderPhonePresentForYCloud() {
+        return whatsappProvider != WhatsAppProvider.YCLOUD || whatsappSenderPhone != null;
+    }
 
     /** Qué reserva el cliente; define cómo se asignan los recursos y cómo los nombra el bot. */
     @Enumerated(EnumType.STRING)

@@ -3,6 +3,7 @@ package com.victor.appointmentmanager.api.modules.settings.mapper;
 import com.victor.appointmentmanager.api.modules.settings.dto.request.UpdateBusinessSettingsRequest;
 import com.victor.appointmentmanager.api.modules.settings.dto.response.BusinessSettingsResponse;
 import com.victor.appointmentmanager.api.shared.entity.Business;
+import com.victor.appointmentmanager.api.shared.enums.WhatsAppProvider;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -57,6 +58,49 @@ class BusinessSettingsMapperTest {
         BusinessSettingsResponse response = mapper.toResponse(business);
 
         assertThat(response.isWhatsappConfigured()).isFalse();
+    }
+
+    @Test
+    void whatsappConfiguredIsTrueForYCloudWithSenderPhoneAndWithoutPhoneNumberId() {
+        Business business = buildBusiness();
+        business.setWhatsappProvider(WhatsAppProvider.YCLOUD);
+        business.setWhatsappSenderPhone("+595981123456");
+
+        assertThat(mapper.toResponse(business).isWhatsappConfigured()).isTrue();
+    }
+
+    @Test
+    void whatsappConfiguredIsFalseForYCloudWithoutAValidSenderPhone() {
+        Business business = buildBusiness();
+        business.setWhatsappProvider(WhatsAppProvider.YCLOUD);
+        business.setWhatsappPhoneNumberId("123456789");
+
+        assertThat(mapper.toResponse(business).isWhatsappConfigured()).isFalse();
+
+        business.setWhatsappSenderPhone("0981123456");
+        assertThat(mapper.toResponse(business).isWhatsappConfigured()).isFalse();
+    }
+
+    @Test
+    void senderPhoneAloneDoesNotMakeAMetaBusinessConfigured() {
+        Business business = buildBusiness();
+        business.setWhatsappSenderPhone("+595981123456");
+
+        assertThat(mapper.toResponse(business).isWhatsappConfigured()).isFalse();
+    }
+
+    @Test
+    void updateEntityFromRequestKeepsProviderAndSenderPhone() {
+        Business business = buildBusiness();
+        business.setWhatsappProvider(WhatsAppProvider.YCLOUD);
+        business.setWhatsappSenderPhone("+595981123456");
+
+        UpdateBusinessSettingsRequest request = new UpdateBusinessSettingsRequest();
+        request.setName("Nuevo Nombre");
+        mapper.updateEntityFromRequest(request, business);
+
+        assertThat(business.getWhatsappProvider()).isEqualTo(WhatsAppProvider.YCLOUD);
+        assertThat(business.getWhatsappSenderPhone()).isEqualTo("+595981123456");
     }
 
     @Test
