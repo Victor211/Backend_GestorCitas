@@ -8,7 +8,12 @@ import com.victor.appointmentmanager.api.modules.conversations.entity.Conversati
 import com.victor.appointmentmanager.api.modules.conversations.enums.ConversationMode;
 import com.victor.appointmentmanager.api.modules.conversations.service.ConversationMessageService;
 import com.victor.appointmentmanager.api.modules.whatsapp.client.WhatsAppClient;
+import com.victor.appointmentmanager.api.modules.whatsapp.client.WhatsAppSender;
+import com.victor.appointmentmanager.api.modules.whatsapp.client.YCloudClient;
 import com.victor.appointmentmanager.api.modules.whatsapp.config.WhatsAppSignatureValidator;
+import com.victor.appointmentmanager.api.shared.enums.WhatsAppProvider;
+
+import static org.mockito.Mockito.verifyNoInteractions;
 import com.victor.appointmentmanager.api.modules.whatsapp.dto.response.WhatsAppSendMessageResponse;
 import com.victor.appointmentmanager.api.modules.whatsapp.entity.WhatsAppInboundEvent;
 import com.victor.appointmentmanager.api.modules.whatsapp.exception.WhatsAppApiException;
@@ -60,6 +65,9 @@ class WhatsAppWebhookServiceImplTest {
     @Mock
     private WhatsAppClient whatsAppClient;
 
+    @Mock
+    private YCloudClient yCloudClient;
+
     private WhatsAppWebhookServiceImpl webhookService;
 
     private Business business;
@@ -68,8 +76,8 @@ class WhatsAppWebhookServiceImplTest {
     void setUp() {
         webhookService = new WhatsAppWebhookServiceImpl(
                 new ObjectMapper(), signatureValidator, businessRepository, inboundEventRepository,
-                eventTracker, conversationService, conversationMessageService, whatsAppClient,
-                "expected-verify-token");
+                eventTracker, conversationService, conversationMessageService,
+                new WhatsAppSender(whatsAppClient, yCloudClient), "expected-verify-token");
 
         business = new Business();
         business.setId(1L);
@@ -164,6 +172,20 @@ class WhatsAppWebhookServiceImplTest {
         conversation.setId(id);
         conversation.setMode(mode);
         return conversation;
+    }
+
+    @Test
+    void ignoresMessagesForAYCloudBusinessThatKeepsItsOldPhoneNumberId() {
+        business.setWhatsappProvider(WhatsAppProvider.YCLOUD);
+        business.setWhatsappSenderPhone("+595981555555");
+        when(inboundEventRepository.findByExternalMessageId("wamid.YC_OLD")).thenReturn(Optional.empty());
+        when(businessRepository.findByWhatsappPhoneNumberIdAndActiveTrue("PHONE_ID_1"))
+                .thenReturn(Optional.of(business));
+
+        webhookService.processWebhook(textMessagePayload("wamid.YC_OLD", "595981000000", "Hola"));
+
+        verifyNoInteractions(eventTracker, conversationService, conversationMessageService,
+                whatsAppClient, yCloudClient);
     }
 
     @Test

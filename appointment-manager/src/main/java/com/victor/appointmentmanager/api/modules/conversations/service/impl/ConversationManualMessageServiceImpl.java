@@ -13,8 +13,7 @@ import com.victor.appointmentmanager.api.modules.conversations.mapper.Conversati
 import com.victor.appointmentmanager.api.modules.conversations.repository.ConversationRepository;
 import com.victor.appointmentmanager.api.modules.conversations.service.ConversationManualMessageService;
 import com.victor.appointmentmanager.api.modules.conversations.service.ConversationMessageService;
-import com.victor.appointmentmanager.api.modules.whatsapp.client.WhatsAppClient;
-import com.victor.appointmentmanager.api.modules.whatsapp.dto.response.WhatsAppSendMessageResponse;
+import com.victor.appointmentmanager.api.modules.whatsapp.client.WhatsAppSender;
 import com.victor.appointmentmanager.api.security.CurrentUserProvider;
 import com.victor.appointmentmanager.api.shared.entity.Business;
 import com.victor.appointmentmanager.api.shared.repository.BusinessRepository;
@@ -35,11 +34,11 @@ public class ConversationManualMessageServiceImpl implements ConversationManualM
     private final ConversationMessageService conversationMessageService;
     private final ConversationMapper conversationMapper;
     private final CurrentUserProvider currentUserProvider;
-    private final WhatsAppClient whatsAppClient;
+    private final WhatsAppSender whatsAppSender;
 
     /**
-     * Deliberadamente SIN {@code @Transactional} a nivel de método: la llamada de red a WhatsApp
-     * Cloud API ({@link WhatsAppClient#sendTextMessage}) no debe quedar envuelta en una transacción
+     * Deliberadamente SIN {@code @Transactional} a nivel de método: la llamada de red al proveedor
+     * de WhatsApp ({@link WhatsAppSender#sendText}) no debe quedar envuelta en una transacción
      * de base de datos abierta (mismo criterio que {@code WhatsAppWebhookServiceImpl}, que tampoco
      * es transaccional). Las únicas escrituras a la base ({@link ConversationMessageService#recordOutbound})
      * son, cada una, su propia transacción corta - ver Javadoc de esa clase. La lectura de
@@ -59,7 +58,7 @@ public class ConversationManualMessageServiceImpl implements ConversationManualM
 
         Business business = businessRepository.findById(businessId)
                 .orElseThrow(() -> new ResourceNotFoundException("Negocio no encontrado"));
-        if (business.getWhatsappPhoneNumberId() == null) {
+        if (!whatsAppSender.isConfigured(business)) {
             throw new BusinessException("El negocio no tiene WhatsApp configurado.");
         }
 
@@ -69,14 +68,13 @@ public class ConversationManualMessageServiceImpl implements ConversationManualM
 
         // Destinatario SIEMPRE desde la Conversation ya validada por ownership, nunca desde el
         // request: evita que un conversationId propio se use para mandar a un teléfono ajeno.
-        WhatsAppSendMessageResponse response = whatsAppClient.sendTextMessage(
-                business.getWhatsappPhoneNumberId(), conversation.getSenderPhone(), trimmedContent);
+        String externalMessageId = whatsAppSender.sendText(business, conversation.getSenderPhone(), trimmedContent);
 
-        // Solo se persiste si sendTextMessage no lanzó excepción (envía primero, persiste
+        // Solo se persiste si sendText no lanzó excepción (envía primero, persiste
         // después - ver Javadoc de la clase): un fallo de Cloud API nunca debe dejar un OUTBOUND
         // "fantasma" en el historial ni actualizar lastMessagePreview como si hubiera salido.
         ConversationMessage saved = conversationMessageService.recordOutbound(
-                businessId, conversation.getSenderPhone(), extractOutboundMessageId(response), trimmedContent,
+                businessId, conversation.getSenderPhone(), externalMessageId, trimmedContent,
                 MessageSenderType.HUMAN);
 
         log.info("Mensaje manual enviado. conversationId={}, businessId={}", conversation.getId(), businessId);
@@ -86,18 +84,6 @@ public class ConversationManualMessageServiceImpl implements ConversationManualM
     private Conversation findOwnedByIdOrThrow(Long id, Long businessId) {
         return conversationRepository.findByIdAndBusinessId(id, businessId)
                 .orElseThrow(() -> new ConversationNotFoundException("Conversación no encontrada con id " + id));
-    }
-
-    /**
-     * Igual que {@code WhatsAppWebhookServiceImpl#extractOutboundMessageId}: si Cloud API no
-     * devuelve el wamid (o el campo viene vacío), el OUTBOUND se persiste igual con
-     * {@code externalMessageId = null} - el modelo ya lo admite (ver {@code ConversationMessage}).
-     */
-    private static String extractOutboundMessageId(WhatsAppSendMessageResponse response) {
-        if (response == null || response.getMessages() == null || response.getMessages().isEmpty()) {
-            return null;
-        }
-        return response.getMessages().get(0).getId();
     }
 
 }

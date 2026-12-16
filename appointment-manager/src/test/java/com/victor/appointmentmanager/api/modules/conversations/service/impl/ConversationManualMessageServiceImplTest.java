@@ -14,7 +14,13 @@ import com.victor.appointmentmanager.api.modules.conversations.mapper.Conversati
 import com.victor.appointmentmanager.api.modules.conversations.repository.ConversationRepository;
 import com.victor.appointmentmanager.api.modules.conversations.service.ConversationMessageService;
 import com.victor.appointmentmanager.api.modules.whatsapp.client.WhatsAppClient;
+import com.victor.appointmentmanager.api.modules.whatsapp.client.WhatsAppSender;
+import com.victor.appointmentmanager.api.modules.whatsapp.client.YCloudClient;
 import com.victor.appointmentmanager.api.modules.whatsapp.dto.response.WhatsAppSendMessageResponse;
+import com.victor.appointmentmanager.api.modules.whatsapp.dto.ycloud.YCloudSendMessageResponse;
+import com.victor.appointmentmanager.api.shared.enums.WhatsAppProvider;
+
+import static org.mockito.Mockito.verifyNoInteractions;
 import com.victor.appointmentmanager.api.modules.whatsapp.exception.WhatsAppApiException;
 import com.victor.appointmentmanager.api.security.CurrentUserProvider;
 import com.victor.appointmentmanager.api.shared.entity.Business;
@@ -71,12 +77,16 @@ class ConversationManualMessageServiceImplTest {
     @Mock
     private WhatsAppClient whatsAppClient;
 
+    @Mock
+    private YCloudClient yCloudClient;
+
     private ConversationManualMessageServiceImpl service;
 
     @BeforeEach
     void setUp() {
         service = new ConversationManualMessageServiceImpl(conversationRepository, businessRepository,
-                conversationMessageService, conversationMapper, currentUserProvider, whatsAppClient);
+                conversationMessageService, conversationMapper, currentUserProvider,
+                new WhatsAppSender(whatsAppClient, yCloudClient));
         lenient().when(currentUserProvider.getCurrentBusinessId()).thenReturn(BUSINESS_ID);
     }
 
@@ -270,6 +280,67 @@ class ConversationManualMessageServiceImplTest {
                 .isInstanceOf(BusinessException.class);
 
         verify(whatsAppClient, never()).sendTextMessage(any(), any(), any());
+    }
+
+    // ------------------------------------------------------------------
+    // Negocios con proveedor YCLOUD
+    // ------------------------------------------------------------------
+
+    private Business yCloudBusiness() {
+        Business business = business();
+        business.setWhatsappProvider(WhatsAppProvider.YCLOUD);
+        business.setWhatsappSenderPhone("+595981555555");
+        return business;
+    }
+
+    @Test
+    void yCloudBusinessSendsThroughYCloudAndPersistsTheWamid() {
+        when(conversationRepository.findByIdAndBusinessId(CONVERSATION_ID, BUSINESS_ID))
+                .thenReturn(Optional.of(humanConversation(8L)));
+        when(businessRepository.findById(BUSINESS_ID)).thenReturn(Optional.of(yCloudBusiness()));
+        YCloudSendMessageResponse response = new YCloudSendMessageResponse();
+        response.setId("ycloud-id-1");
+        response.setWamid("wamid.YC1");
+        when(yCloudClient.sendTextMessage("+595981555555", SENDER_PHONE, "Hola")).thenReturn(response);
+        when(conversationMessageService.recordOutbound(BUSINESS_ID, SENDER_PHONE, "wamid.YC1", "Hola",
+                MessageSenderType.HUMAN)).thenReturn(savedMessage());
+        when(conversationMapper.toMessageResponse(any())).thenReturn(new ConversationMessageResponse());
+
+        service.sendMessage(CONVERSATION_ID, "Hola");
+
+        verify(conversationMessageService).recordOutbound(BUSINESS_ID, SENDER_PHONE, "wamid.YC1", "Hola",
+                MessageSenderType.HUMAN);
+        verifyNoInteractions(whatsAppClient);
+    }
+
+    @Test
+    void yCloudFailureDoesNotPersistAndDoesNotFallBackToMeta() {
+        when(conversationRepository.findByIdAndBusinessId(CONVERSATION_ID, BUSINESS_ID))
+                .thenReturn(Optional.of(humanConversation(8L)));
+        when(businessRepository.findById(BUSINESS_ID)).thenReturn(Optional.of(yCloudBusiness()));
+        when(yCloudClient.sendTextMessage(anyString(), anyString(), anyString()))
+                .thenThrow(new WhatsAppApiException("YCloud rechazó el mensaje"));
+
+        assertThatThrownBy(() -> service.sendMessage(CONVERSATION_ID, "Hola"))
+                .isInstanceOf(WhatsAppApiException.class);
+
+        verifyNoInteractions(whatsAppClient);
+        verify(conversationMessageService, never()).recordOutbound(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void yCloudBusinessWithoutSenderPhoneIsRejectedEvenIfItKeepsAPhoneNumberId() {
+        Business business = business();
+        business.setWhatsappProvider(WhatsAppProvider.YCLOUD);
+        when(conversationRepository.findByIdAndBusinessId(CONVERSATION_ID, BUSINESS_ID))
+                .thenReturn(Optional.of(humanConversation(8L)));
+        when(businessRepository.findById(BUSINESS_ID)).thenReturn(Optional.of(business));
+
+        assertThatThrownBy(() -> service.sendMessage(CONVERSATION_ID, "Hola"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("no tiene WhatsApp configurado");
+
+        verifyNoInteractions(whatsAppClient, yCloudClient);
     }
 
     // ------------------------------------------------------------------

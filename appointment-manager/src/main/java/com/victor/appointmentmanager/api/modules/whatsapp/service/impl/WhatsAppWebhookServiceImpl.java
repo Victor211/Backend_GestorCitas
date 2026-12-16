@@ -7,9 +7,9 @@ import com.victor.appointmentmanager.api.modules.ai.service.ConversationService;
 import com.victor.appointmentmanager.api.modules.conversations.entity.Conversation;
 import com.victor.appointmentmanager.api.modules.conversations.enums.ConversationMode;
 import com.victor.appointmentmanager.api.modules.conversations.service.ConversationMessageService;
-import com.victor.appointmentmanager.api.modules.whatsapp.client.WhatsAppClient;
+import com.victor.appointmentmanager.api.modules.whatsapp.client.WhatsAppSender;
 import com.victor.appointmentmanager.api.modules.whatsapp.config.WhatsAppSignatureValidator;
-import com.victor.appointmentmanager.api.modules.whatsapp.dto.response.WhatsAppSendMessageResponse;
+import com.victor.appointmentmanager.api.shared.enums.WhatsAppProvider;
 import com.victor.appointmentmanager.api.modules.whatsapp.dto.webhook.WhatsAppInboundMessage;
 import com.victor.appointmentmanager.api.modules.whatsapp.dto.webhook.WhatsAppWebhookChange;
 import com.victor.appointmentmanager.api.modules.whatsapp.dto.webhook.WhatsAppWebhookEntry;
@@ -50,7 +50,7 @@ public class WhatsAppWebhookServiceImpl implements WhatsAppWebhookService {
     private final WhatsAppInboundEventTracker eventTracker;
     private final ConversationService conversationService;
     private final ConversationMessageService conversationMessageService;
-    private final WhatsAppClient whatsAppClient;
+    private final WhatsAppSender whatsAppSender;
     private final String verifyToken;
     private final PerKeyLock conversationLock = new PerKeyLock();
 
@@ -61,7 +61,7 @@ public class WhatsAppWebhookServiceImpl implements WhatsAppWebhookService {
                                        WhatsAppInboundEventTracker eventTracker,
                                        ConversationService conversationService,
                                        ConversationMessageService conversationMessageService,
-                                       WhatsAppClient whatsAppClient,
+                                       WhatsAppSender whatsAppSender,
                                        @Value("${app.whatsapp.verify-token}") String verifyToken) {
         this.objectMapper = objectMapper;
         this.signatureValidator = signatureValidator;
@@ -70,7 +70,7 @@ public class WhatsAppWebhookServiceImpl implements WhatsAppWebhookService {
         this.eventTracker = eventTracker;
         this.conversationService = conversationService;
         this.conversationMessageService = conversationMessageService;
-        this.whatsAppClient = whatsAppClient;
+        this.whatsAppSender = whatsAppSender;
         this.verifyToken = verifyToken;
     }
 
@@ -141,10 +141,13 @@ public class WhatsAppWebhookServiceImpl implements WhatsAppWebhookService {
 
         Optional<Business> business = phoneNumberId != null
                 ? businessRepository.findByWhatsappPhoneNumberIdAndActiveTrue(phoneNumberId)
+                        // Un negocio que pasó a otro proveedor puede conservar su phone_number_id anterior.
+                        .filter(found -> found.getWhatsappProvider() == WhatsAppProvider.META)
                 : Optional.empty();
 
         if (business.isEmpty()) {
-            log.warn("No se encontró un Business activo para el phone_number_id recibido de WhatsApp");
+            log.warn("No se encontró un Business activo con proveedor META para el phone_number_id recibido "
+                    + "de WhatsApp");
             return;
         }
 
@@ -261,15 +264,15 @@ public class WhatsAppWebhookServiceImpl implements WhatsAppWebhookService {
     }
 
     private void sendReply(Business business, String recipientPhone, String replyText) {
-        if (business.getWhatsappPhoneNumberId() == null) {
-            log.warn("El negocio no tiene whatsappPhoneNumberId configurado. businessId={}", business.getId());
+        if (!whatsAppSender.isConfigured(business)) {
+            log.warn("El negocio no tiene configurado el emisor de WhatsApp de su proveedor. businessId={}",
+                    business.getId());
             return;
         }
-        WhatsAppSendMessageResponse response =
-                whatsAppClient.sendTextMessage(business.getWhatsappPhoneNumberId(), recipientPhone, replyText);
-        // Se guarda solo lo que efectivamente llegó al punto de enviarse (sendTextMessage no lanzó
-        // excepción): si Cloud API rechaza el envío, no se registra un OUTBOUND que nunca salió.
-        recordOutboundHistory(business.getId(), recipientPhone, extractOutboundMessageId(response), replyText);
+        String externalMessageId = whatsAppSender.sendText(business, recipientPhone, replyText);
+        // Se guarda solo lo que efectivamente llegó al punto de enviarse (sendText no lanzó
+        // excepción): si el proveedor rechaza el envío, no se registra un OUTBOUND que nunca salió.
+        recordOutboundHistory(business.getId(), recipientPhone, externalMessageId, replyText);
     }
 
     /**
@@ -297,13 +300,6 @@ public class WhatsAppWebhookServiceImpl implements WhatsAppWebhookService {
             log.error("No se pudo persistir el historial OUTBOUND. businessId={}, senderPhone={}, error={}",
                     businessId, maskPhone(recipientPhone), ex.getMessage());
         }
-    }
-
-    private static String extractOutboundMessageId(WhatsAppSendMessageResponse response) {
-        if (response == null || response.getMessages() == null || response.getMessages().isEmpty()) {
-            return null;
-        }
-        return response.getMessages().get(0).getId();
     }
 
     private String sanitizeErrorMessage(RuntimeException ex) {
