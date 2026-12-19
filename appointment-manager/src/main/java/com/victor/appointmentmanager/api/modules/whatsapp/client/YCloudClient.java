@@ -81,10 +81,10 @@ public class YCloudClient {
                 throw new WhatsAppApiException("No se pudo conectar con YCloud. El mensaje no se envió.");
             }
             log.warn("Se interrumpió la comunicación con YCloud; resultado del envío desconocido");
-            throw new WhatsAppApiException(UNCONFIRMED_MESSAGE);
+            throw WhatsAppApiException.deliveryUncertain(UNCONFIRMED_MESSAGE);
         } catch (RestClientException ex) {
             log.warn("Respuesta de YCloud ilegible; resultado del envío desconocido");
-            throw new WhatsAppApiException(UNCONFIRMED_MESSAGE);
+            throw WhatsAppApiException.deliveryUncertain(UNCONFIRMED_MESSAGE);
         }
 
         if (response != null && reportsFailure(response)) {
@@ -108,7 +108,7 @@ public class YCloudClient {
                 status, error != null ? error.code() : null, error != null ? error.requestId() : null);
 
         if (ex.getStatusCode().is5xxServerError()) {
-            return new WhatsAppApiException(UNCONFIRMED_MESSAGE);
+            return WhatsAppApiException.deliveryUncertain(UNCONFIRMED_MESSAGE);
         }
         return new WhatsAppApiException(switch (status) {
             case 400 -> "YCloud rechazó el mensaje por datos inválidos. El mensaje no se envió.";

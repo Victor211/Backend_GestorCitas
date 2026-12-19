@@ -37,7 +37,7 @@ public class WhatsAppWebhookServiceImpl implements WhatsAppWebhookService {
     private static final String TEXT_MESSAGE_TYPE = "text";
     private static final String UNSUPPORTED_MESSAGE_REPLY =
             "Por el momento solo puedo procesar mensajes de texto.";
-    private static final String PROCESSING_FAILURE_REPLY =
+    static final String PROCESSING_FAILURE_REPLY =
             "Disculpá, tuve un problema y no pude procesar tu mensaje. "
                     + "Probá enviarlo de nuevo en unos minutos.";
     private static final int MAX_ERROR_MESSAGE_LENGTH = 500;

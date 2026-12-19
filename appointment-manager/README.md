@@ -180,6 +180,9 @@ Authorization: Bearer <accessToken>
 | `WHATSAPP_CONVERSATION_TIMEOUT_MINUTES` | Opcional. Minutos de inactividad tras los cuales se considera abandonada una conversación (`ConversationState`) y se limpia su borrador de reserva. Por defecto `30`. No es un secreto. |
 | `YCLOUD_API_KEY` / `YCLOUD_WEBHOOK_SECRET` | Opcionales. Credenciales de YCloud (proveedor alternativo de WhatsApp). Sin ellas el backend arranca igual. Requiere `docs/sql/gs_yc_002_whatsapp_provider.sql`. |
 | `YCLOUD_BASE_URL` | Opcional. Por defecto `https://api.ycloud.com/v2`. |
+| `YCLOUD_WEBHOOK_TOLERANCE` | Opcional. Antigüedad máxima aceptada de la firma de `POST /api/webhooks/ycloud`. Por defecto `6h`, para cubrir los reintentos de YCloud. El webhook requiere `docs/sql/gs_yc_004_webhook_events.sql`. |
+| `YCLOUD_WEBHOOK_WORKERS` | Opcional. Conversaciones de YCloud atendidas a la vez. Por defecto `4`. |
+| `YCLOUD_REPLY_MAX_AGE` | Opcional. Antigüedad máxima de un mensaje para que el bot lo responda. Por defecto `15m`. Requiere `docs/sql/gs_yc_005_bot_replies.sql`. |
 
 **Ninguna de estas variables tiene un valor real en este repositorio.** No subas tokens ni secrets reales a ningún archivo versionado.
 

@@ -83,6 +83,8 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(PUBLIC_ENDPOINTS).permitAll()
+                        // Webhook de YCloud: sin JWT, se autentica con la firma YCloud-Signature. Solo POST.
+                        .requestMatchers(HttpMethod.POST, "/api/webhooks/ycloud").permitAll()
                         .requestMatchers("/api/auth/me").authenticated()
                         // Cualquier rol autenticado puede cerrar su propia sesión (no cae en el anyRequest OWNER).
                         .requestMatchers(HttpMethod.POST, "/api/auth/logout").authenticated()

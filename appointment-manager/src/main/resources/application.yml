@@ -56,6 +56,9 @@ app:
     api-key: ${YCLOUD_API_KEY:}
     webhook-secret: ${YCLOUD_WEBHOOK_SECRET:}
     base-url: ${YCLOUD_BASE_URL:https://api.ycloud.com/v2}
+    webhook-tolerance: ${YCLOUD_WEBHOOK_TOLERANCE:6h}
+    webhook-workers: ${YCLOUD_WEBHOOK_WORKERS:4}
+    reply-max-age: ${YCLOUD_REPLY_MAX_AGE:15m}
   rental:
     # Máximo de horas (o bloques del tipo de espacio) seguidas en una reserva de alquiler.
     max-units: ${RENTAL_MAX_UNITS:6}
