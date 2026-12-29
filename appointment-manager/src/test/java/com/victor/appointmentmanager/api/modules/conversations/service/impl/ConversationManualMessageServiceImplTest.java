@@ -14,6 +14,7 @@ import com.victor.appointmentmanager.api.modules.conversations.mapper.Conversati
 import com.victor.appointmentmanager.api.modules.conversations.repository.ConversationRepository;
 import com.victor.appointmentmanager.api.modules.conversations.service.ConversationMessageService;
 import com.victor.appointmentmanager.api.modules.whatsapp.client.WhatsAppClient;
+import com.victor.appointmentmanager.api.modules.whatsapp.client.OutboundSendGuard;
 import com.victor.appointmentmanager.api.modules.whatsapp.client.WhatsAppSender;
 import com.victor.appointmentmanager.api.modules.whatsapp.client.YCloudClient;
 import com.victor.appointmentmanager.api.modules.whatsapp.dto.response.WhatsAppSendMessageResponse;
@@ -86,7 +87,7 @@ class ConversationManualMessageServiceImplTest {
     void setUp() {
         service = new ConversationManualMessageServiceImpl(conversationRepository, businessRepository,
                 conversationMessageService, conversationMapper, currentUserProvider,
-                new WhatsAppSender(whatsAppClient, yCloudClient));
+                new WhatsAppSender(whatsAppClient, yCloudClient), new OutboundSendGuard());
         lenient().when(currentUserProvider.getCurrentBusinessId()).thenReturn(BUSINESS_ID);
     }
 

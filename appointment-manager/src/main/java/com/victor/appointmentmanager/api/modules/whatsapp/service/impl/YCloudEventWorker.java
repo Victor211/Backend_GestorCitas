@@ -84,7 +84,14 @@ public class YCloudEventWorker {
     private void dispatch() {
         // Nada puede escapar: una excepción cancelaría para siempre la tarea periódica.
         try {
-            processor.findDue().forEach(this::assign);
+            for (YCloudDueEvent due : processor.findDue()) {
+                if (YCloudEchoProcessor.isEcho(due.eventType())) {
+                    // Solo toca la base: se resuelve acá para no quedar detrás de una respuesta lenta.
+                    processor.process(due.id());
+                } else {
+                    assign(due);
+                }
+            }
         } catch (Throwable ex) {
             log.error("Falló el ciclo de procesamiento de eventos de YCloud. causa={}", ex.getClass().getSimpleName());
         }

@@ -13,6 +13,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
+
 @Service
 @Slf4j
 @RequiredArgsConstructor
@@ -40,6 +42,9 @@ public class ConversationControlServiceImpl implements ConversationControlServic
 
         // Idempotente a propósito: si ya está en el modo pedido, igual se persiste (no-op a nivel
         // de datos) y se responde 200 con el estado actual, sin distinguir el caso "ya estaba así".
+        if (mode == ConversationMode.BOT && conversation.getMode() == ConversationMode.HUMAN) {
+            conversation.setBotReleasedAt(Instant.now());
+        }
         conversation.setMode(mode);
         conversationRepository.save(conversation);
 

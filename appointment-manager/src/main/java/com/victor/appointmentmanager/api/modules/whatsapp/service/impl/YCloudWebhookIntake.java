@@ -44,7 +44,6 @@ public class YCloudWebhookIntake {
 
     static final String INBOUND_MESSAGE = "whatsapp.inbound_message.received";
     static final String MESSAGE_UPDATED = "whatsapp.message.updated";
-    static final String SMB_ECHO = "whatsapp.smb.message.echoes";
     static final String SMB_HISTORY = "whatsapp.smb.history";
 
     private static final String TEXT_TYPE = "text";
@@ -54,6 +53,7 @@ public class YCloudWebhookIntake {
     private final ObjectMapper objectMapper;
     private final BusinessRepository businessRepository;
     private final YCloudWebhookEventRepository eventRepository;
+    private final YCloudEchoProcessor echoProcessor;
 
     public Result admit(byte[] rawBody) {
         YCloudWebhookPayload payload;
@@ -69,14 +69,12 @@ public class YCloudWebhookIntake {
             return Result.INVALID;
         }
 
+        if (YCloudEchoProcessor.isEcho(payload.type())) {
+            return admitEcho(payload);
+        }
         return switch (payload.type()) {
             case INBOUND_MESSAGE -> admitInboundMessage(payload);
             case MESSAGE_UPDATED -> admitMessageUpdate(payload);
-            case SMB_ECHO -> {
-                log.info("Eco de WhatsApp Business recibido de YCloud; todavía no se procesa. eventId={}",
-                        safe(payload.id()));
-                yield Result.IGNORED;
-            }
             case SMB_HISTORY -> {
                 log.debug("Evento histórico de YCloud ignorado. eventId={}", safe(payload.id()));
                 yield Result.IGNORED;
@@ -127,6 +125,49 @@ public class YCloudWebhookIntake {
         event.setContent(message.text().body());
         event.setSendTime(instantOf(message.sendTime()));
         return save(event, Result.QUEUED);
+    }
+
+    /**
+     * Mensaje que salió del número del negocio ({@code from}) hacia un cliente ({@code to}). Se procesa
+     * en el momento: detectar que una persona tomó la conversación no puede esperar detrás del bot.
+     */
+    private Result admitEcho(YCloudWebhookPayload payload) {
+        YCloudMessageUpdate echo = payload.whatsappMessage();
+        if (echo == null || !StringUtils.hasText(echo.from()) || (!isId(echo.id()) && !isId(echo.wamid()))) {
+            log.warn("Eco de YCloud sin los campos obligatorios. eventId={}", safe(payload.id()));
+            return Result.INVALID;
+        }
+        Optional<Business> business = businessRepository.findActiveYCloudBusinessBySenderPhone(echo.from());
+        if (business.isEmpty()) {
+            log.warn("Eco de YCloud para un número sin negocio YCLOUD activo. eventId={}", safe(payload.id()));
+            return Result.IGNORED;
+        }
+        String customerPhone = E164.normalize(echo.to());
+        if (!E164.isValid(customerPhone)) {
+            log.warn("Eco de YCloud sin un teléfono de destinatario utilizable, se ignora. businessId={}, eventId={}",
+                    business.get().getId(), safe(payload.id()));
+            return Result.IGNORED;
+        }
+
+        YCloudWebhookEvent event = newEvent(payload, business.get().getId(), YCloudEventStatus.PENDING);
+        event.setWamid(isId(echo.wamid()) ? echo.wamid() : null);
+        event.setProviderMessageId(isId(echo.id()) ? echo.id() : null);
+        event.setCustomerPhone(customerPhone);
+        boolean isText = TEXT_TYPE.equals(echo.type()) && echo.text() != null
+                && StringUtils.hasText(echo.text().body());
+        event.setContent(isText ? echo.text().body()
+                : WhatsAppWebhookServiceImpl.unsupportedPlaceholder(echo.type()));
+        Instant sentAt = instantOf(echo.sendTime());
+        if (sentAt == null) {
+            sentAt = instantOf(echo.createTime());
+        }
+        event.setSendTime(sentAt != null ? sentAt : instantOf(payload.createTime()));
+
+        Result result = save(event, Result.QUEUED);
+        if (result == Result.QUEUED) {
+            echoProcessor.process(event.getId());
+        }
+        return result;
     }
 
     private Result admitMessageUpdate(YCloudWebhookPayload payload) {

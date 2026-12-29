@@ -477,8 +477,8 @@ class YCloudWebhookIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"whatsapp.smb.message.echoes", "whatsapp.smb.history", "contact.created", "algo.nuevo"})
-    void echoesHistoryAndUnknownEventsAreAcknowledgedWithoutEffects(String type) throws Exception {
+    @ValueSource(strings = {"whatsapp.smb.history", "contact.created", "algo.nuevo"})
+    void historyAndUnknownEventsAreAcknowledgedWithoutEffects(String type) throws Exception {
         String body = """
                 {"id":"evt_x","type":"%s","whatsappMessage":{"id":"m","wamid":"w","from":"%s","to":"%s",
                  "type":"text","text":{"body":"respondido desde el celular"}}}"""

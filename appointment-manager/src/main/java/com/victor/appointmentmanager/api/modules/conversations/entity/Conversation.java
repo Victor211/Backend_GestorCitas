@@ -95,6 +95,10 @@ public class Conversation extends BaseEntity {
      * conversación archivada la reactiva automáticamente (vuelve a {@code null}) - ver
      * {@code ConversationMessageService#recordInbound}.
      */
+    /** Última vez que una persona devolvió la conversación al bot; {@code null} si nunca. */
+    @Column(name = "bot_released_at")
+    private Instant botReleasedAt;
+
     @Column(name = "archived_at")
     private Instant archivedAt;
 

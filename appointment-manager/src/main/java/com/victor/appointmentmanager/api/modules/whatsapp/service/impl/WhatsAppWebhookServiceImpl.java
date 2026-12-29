@@ -249,7 +249,7 @@ public class WhatsAppWebhookServiceImpl implements WhatsAppWebhookService {
     }
 
     /** El historial solo admite texto: los demás mensajes se registran con una marca de su tipo. */
-    private static String unsupportedPlaceholder(String type) {
+    static String unsupportedPlaceholder(String type) {
         return switch (type == null ? "" : type) {
             case "audio" -> "[audio]";
             case "image" -> "[imagen]";

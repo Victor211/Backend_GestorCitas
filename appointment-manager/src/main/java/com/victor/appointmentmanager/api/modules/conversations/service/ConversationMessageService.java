@@ -86,6 +86,45 @@ public class ConversationMessageService {
         return conversation;
     }
 
+    /**
+     * Mensaje que una persona escribió desde WhatsApp Business: queda como OUTBOUND HUMAN y la
+     * conversación pasa a modo HUMAN, salvo que sea anterior a la última reactivación del bot.
+     *
+     * @param sentAt cuándo lo envió, según WhatsApp
+     * @return si la conversación quedó en HUMAN por este mensaje
+     */
+    @Transactional
+    public boolean recordFromBusinessApp(Long businessId, String senderPhone, String externalMessageId,
+                                         String content, Instant sentAt) {
+        Conversation conversation = findOrCreateConversation(businessId, senderPhone);
+
+        ConversationMessage message = new ConversationMessage();
+        message.setConversationId(conversation.getId());
+        message.setBusinessId(businessId);
+        message.setCustomerId(conversation.getCustomerId());
+        message.setExternalMessageId(externalMessageId);
+        message.setDirection(MessageDirection.OUTBOUND);
+        message.setSenderType(MessageSenderType.HUMAN);
+        message.setMessageType(MessageType.TEXT);
+        message.setContent(content);
+        conversationMessageRepository.save(message);
+
+        // Un eco atrasado no debe pisar la actividad más reciente (con margen para la diferencia de relojes).
+        Instant activity = sentAt.isAfter(Instant.now()) ? Instant.now() : sentAt;
+        Instant last = conversation.getLastMessageAt();
+        if (last == null || !activity.isBefore(last.minusSeconds(60))) {
+            conversation.setLastMessagePreview(preview(content));
+            conversation.setLastMessageAt(last != null && last.isAfter(activity) ? last : activity);
+        }
+
+        boolean takesOver = conversation.getBotReleasedAt() == null || sentAt.isAfter(conversation.getBotReleasedAt());
+        if (takesOver) {
+            conversation.setMode(ConversationMode.HUMAN);
+        }
+        conversationRepository.save(conversation);
+        return takesOver;
+    }
+
     /** OUTBOUND del bot (respuesta automática). Ver {@link #recordOutbound(Long, String, String, String, MessageSenderType)}. */
     @Transactional
     public ConversationMessage recordOutbound(Long businessId, String senderPhone, String externalMessageId,

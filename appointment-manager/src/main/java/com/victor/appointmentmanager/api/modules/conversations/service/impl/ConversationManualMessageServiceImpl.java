@@ -13,6 +13,7 @@ import com.victor.appointmentmanager.api.modules.conversations.mapper.Conversati
 import com.victor.appointmentmanager.api.modules.conversations.repository.ConversationRepository;
 import com.victor.appointmentmanager.api.modules.conversations.service.ConversationManualMessageService;
 import com.victor.appointmentmanager.api.modules.conversations.service.ConversationMessageService;
+import com.victor.appointmentmanager.api.modules.whatsapp.client.OutboundSendGuard;
 import com.victor.appointmentmanager.api.modules.whatsapp.client.WhatsAppSender;
 import com.victor.appointmentmanager.api.security.CurrentUserProvider;
 import com.victor.appointmentmanager.api.shared.entity.Business;
@@ -35,6 +36,7 @@ public class ConversationManualMessageServiceImpl implements ConversationManualM
     private final ConversationMapper conversationMapper;
     private final CurrentUserProvider currentUserProvider;
     private final WhatsAppSender whatsAppSender;
+    private final OutboundSendGuard sendGuard;
 
     /**
      * Deliberadamente SIN {@code @Transactional} a nivel de método: la llamada de red al proveedor
@@ -68,14 +70,19 @@ public class ConversationManualMessageServiceImpl implements ConversationManualM
 
         // Destinatario SIEMPRE desde la Conversation ya validada por ownership, nunca desde el
         // request: evita que un conversationId propio se use para mandar a un teléfono ajeno.
-        String externalMessageId = whatsAppSender.sendText(business, conversation.getSenderPhone(), trimmedContent);
+        // El envío se marca como en curso hasta que queda en el historial: un eco de este mismo mensaje
+        // no debe tomarse como escrito desde el celular.
+        ConversationMessage saved;
+        try (var sending = sendGuard.begin(businessId, conversation.getSenderPhone())) {
+            String externalMessageId = whatsAppSender.sendText(business, conversation.getSenderPhone(), trimmedContent);
 
-        // Solo se persiste si sendText no lanzó excepción (envía primero, persiste
-        // después - ver Javadoc de la clase): un fallo de Cloud API nunca debe dejar un OUTBOUND
-        // "fantasma" en el historial ni actualizar lastMessagePreview como si hubiera salido.
-        ConversationMessage saved = conversationMessageService.recordOutbound(
-                businessId, conversation.getSenderPhone(), externalMessageId, trimmedContent,
-                MessageSenderType.HUMAN);
+            // Solo se persiste si sendText no lanzó excepción (envía primero, persiste
+            // después - ver Javadoc de la clase): un fallo de Cloud API nunca debe dejar un OUTBOUND
+            // "fantasma" en el historial ni actualizar lastMessagePreview como si hubiera salido.
+            saved = conversationMessageService.recordOutbound(
+                    businessId, conversation.getSenderPhone(), externalMessageId, trimmedContent,
+                    MessageSenderType.HUMAN);
+        }
 
         log.info("Mensaje manual enviado. conversationId={}, businessId={}", conversation.getId(), businessId);
         return conversationMapper.toMessageResponse(saved);

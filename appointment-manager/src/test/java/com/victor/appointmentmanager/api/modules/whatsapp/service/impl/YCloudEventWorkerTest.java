@@ -9,6 +9,7 @@ import java.time.Duration;
 import java.util.List;
 
 import static org.mockito.Mockito.after;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -18,7 +19,7 @@ import static org.mockito.Mockito.when;
 
 class YCloudEventWorkerTest {
 
-    private static final YCloudDueEvent DUE = new YCloudDueEvent(7L, 1L, "+595981000000");
+    private static final YCloudDueEvent DUE = new YCloudDueEvent(7L, 1L, "+595981000000", "whatsapp.inbound_message.received");
 
     private final YCloudEventProcessor processor = mock(YCloudEventProcessor.class);
     private final YCloudProperties properties = new YCloudProperties();
@@ -63,12 +64,28 @@ class YCloudEventWorkerTest {
     @Test
     void aFailedEventDoesNotStopItsConversation() {
         properties.setWebhookPollInterval(Duration.ofHours(1));
-        when(processor.findDue()).thenReturn(List.of(DUE, new YCloudDueEvent(8L, 1L, "+595981000000")));
+        when(processor.findDue()).thenReturn(List.of(DUE, new YCloudDueEvent(8L, 1L, "+595981000000", "whatsapp.inbound_message.received")));
         doThrow(new IllegalStateException()).when(processor).process(7L);
 
         worker.start();
 
         verify(processor, timeout(3000)).process(8L);
+    }
+
+    @Test
+    void echoesAreResolvedWithoutWaitingBehindTheirConversation() {
+        properties.setWebhookPollInterval(Duration.ofHours(1));
+        properties.setWebhookWorkers(1);
+        when(processor.findDue()).thenReturn(List.of(DUE,
+                new YCloudDueEvent(9L, 1L, "+595981000000", "whatsapp.smb.message.echoes")));
+        doAnswer(invocation -> {
+            Thread.sleep(2000);
+            return null;
+        }).when(processor).process(7L);
+
+        worker.start();
+
+        verify(processor, timeout(1000)).process(9L);
     }
 
     @Test

@@ -2,7 +2,9 @@ package com.victor.appointmentmanager.api.modules.whatsapp.service.impl;
 
 import com.victor.appointmentmanager.api.common.util.PhoneNumbers;
 import com.victor.appointmentmanager.api.modules.ai.dto.response.ConversationResponse;
+import com.victor.appointmentmanager.api.modules.ai.entity.ConversationState;
 import com.victor.appointmentmanager.api.modules.ai.service.ConversationService;
+import com.victor.appointmentmanager.api.modules.ai.service.impl.ConversationStateStore;
 import com.victor.appointmentmanager.api.modules.conversations.entity.Conversation;
 import com.victor.appointmentmanager.api.modules.conversations.entity.ConversationMessage;
 import com.victor.appointmentmanager.api.modules.conversations.enums.ConversationMode;
@@ -10,6 +12,7 @@ import com.victor.appointmentmanager.api.modules.conversations.enums.MessageDire
 import com.victor.appointmentmanager.api.modules.conversations.repository.ConversationMessageRepository;
 import com.victor.appointmentmanager.api.modules.conversations.repository.ConversationRepository;
 import com.victor.appointmentmanager.api.modules.conversations.service.ConversationMessageService;
+import com.victor.appointmentmanager.api.modules.whatsapp.client.OutboundSendGuard;
 import com.victor.appointmentmanager.api.modules.whatsapp.client.WhatsAppSender;
 import com.victor.appointmentmanager.api.modules.whatsapp.config.YCloudProperties;
 import com.victor.appointmentmanager.api.modules.whatsapp.entity.YCloudWebhookEvent;
@@ -35,6 +38,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -73,6 +77,9 @@ public class YCloudEventProcessor {
     private final ConversationMessageService conversationMessageService;
     private final ConversationService conversationService;
     private final WhatsAppSender whatsAppSender;
+    private final OutboundSendGuard sendGuard;
+    private final YCloudEchoProcessor echoProcessor;
+    private final ConversationStateStore conversationStateStore;
     private final YCloudProperties properties;
     private final EntityManagerFactory entityManagerFactory;
     private final TransactionTemplate transaction;
@@ -84,6 +91,9 @@ public class YCloudEventProcessor {
                                 ConversationMessageService conversationMessageService,
                                 ConversationService conversationService,
                                 WhatsAppSender whatsAppSender,
+                                OutboundSendGuard sendGuard,
+                                YCloudEchoProcessor echoProcessor,
+                                ConversationStateStore conversationStateStore,
                                 YCloudProperties properties,
                                 PlatformTransactionManager transactionManager,
                                 EntityManagerFactory entityManagerFactory) {
@@ -94,6 +104,9 @@ public class YCloudEventProcessor {
         this.conversationMessageService = conversationMessageService;
         this.conversationService = conversationService;
         this.whatsAppSender = whatsAppSender;
+        this.sendGuard = sendGuard;
+        this.echoProcessor = echoProcessor;
+        this.conversationStateStore = conversationStateStore;
         this.properties = properties;
         this.transaction = new TransactionTemplate(transactionManager);
         this.entityManagerFactory = entityManagerFactory;
@@ -114,14 +127,29 @@ public class YCloudEventProcessor {
     }
 
     void process(Long eventId) {
+        Optional<YCloudWebhookEvent> found = eventRepository.findById(eventId);
+        if (found.isEmpty()) {
+            return;
+        }
+        if (YCloudEchoProcessor.isEcho(found.get().getEventType())) {
+            echoProcessor.process(eventId);
+            return;
+        }
+        Long businessId = found.get().getBusinessId();
+        String customerPhone = found.get().getCustomerPhone();
         try {
             if (!inTransaction(eventId, this::receive).orElse(false)) {
                 return;
             }
+            // Si ya llegó un aviso de que una persona respondió, se aplica antes de mirar el modo.
+            echoProcessor.processPending(businessId, customerPhone);
             Optional<Turn> incoming = inTransaction(eventId, this::startGenerating);
             incoming.ifPresent(turn -> generate(eventId, turn));
             // Sin mensaje entrante que procesar, lo que haya para enviar es una respuesta anterior a un reinicio.
+            echoProcessor.processPending(businessId, customerPhone);
             send(eventId, incoming.isEmpty());
+            // Lo que haya llegado mientras se enviaba.
+            echoProcessor.processPending(businessId, customerPhone);
         } catch (RuntimeException ex) {
             // Solo la clase de la excepción: su mensaje puede contener el texto o el teléfono del cliente.
             String cause = ex.getClass().getSimpleName();
@@ -261,13 +289,32 @@ public class YCloudEventProcessor {
     }
 
     private void send(Long eventId, boolean recovered) {
-        Optional<Turn> outgoing = inTransaction(eventId, event -> startSending(event, recovered));
+        AtomicReference<Turn> suppressed = new AtomicReference<>();
+        Optional<Turn> outgoing = inTransaction(eventId, event -> startSending(event, recovered, suppressed));
+        if (suppressed.get() != null) {
+            discardDraft(suppressed.get());
+        }
         if (outgoing.isEmpty()) {
             return;
         }
         Turn turn = outgoing.get();
-        Long businessId = turn.business().getId();
+        try (var sending = sendGuard.begin(turn.business().getId(), turn.phone())) {
+            deliver(eventId, turn);
+        }
+    }
 
+    /**
+     * La respuesta no llegó al cliente, así que el borrador que la acompañaba no debe seguir vivo: un
+     * "sí" posterior confirmaría algo que nunca vio. No deshace citas ya creadas.
+     */
+    private void discardDraft(Turn turn) {
+        ConversationState state = conversationStateStore.loadOrCreate(turn.business().getId(), turn.phone());
+        state.resetForNewConversation();
+        conversationStateStore.save(state);
+    }
+
+    private void deliver(Long eventId, Turn turn) {
+        Long businessId = turn.business().getId();
         String externalMessageId;
         try {
             externalMessageId = whatsAppSender.sendText(turn.business(), turn.phone(), turn.text());
@@ -301,11 +348,23 @@ public class YCloudEventProcessor {
         }
     }
 
-    private Turn startSending(YCloudWebhookEvent event, boolean recovered) {
+    private Turn startSending(YCloudWebhookEvent event, boolean recovered, AtomicReference<Turn> suppressed) {
         if (event.getReplyState() != YCloudReplyState.READY) {
             return null;
         }
         Optional<Business> business = activeYCloudBusiness(event);
+        if (business.isPresent()) {
+            String intervention = humanIntervention(event, business.get());
+            if (intervention != null) {
+                suppressed.set(new Turn(business.get(), phoneOf(event, business.get()), null));
+                String reply = event.getReplyText();
+                finish(event, YCloudEventStatus.PROCESSED, YCloudReplyState.SKIPPED,
+                        "Respuesta suprimida. " + intervention);
+                // Se conserva para que se pueda revisar qué iba a decir (pudo confirmar una cita).
+                event.setReplyText(reply);
+                return null;
+            }
+        }
         String reason;
         if (business.isEmpty()) {
             reason = BUSINESS_UNAVAILABLE;
@@ -330,12 +389,20 @@ public class YCloudEventProcessor {
         if (event.getSendTime().isBefore(Instant.now().minus(properties.getReplyMaxAge()))) {
             return "Mensaje antiguo";
         }
-        boolean human = conversationRepository
-                .findByBusinessIdAndSenderPhone(business.getId(), phoneOf(event, business))
-                .map(Conversation::getMode)
-                .filter(mode -> mode == ConversationMode.HUMAN)
-                .isPresent();
-        return human ? "Conversación en modo HUMAN" : null;
+        return humanIntervention(event, business);
+    }
+
+    /** Si una persona atiende la conversación, o la atendió después de que llegó este mensaje. */
+    private String humanIntervention(YCloudWebhookEvent event, Business business) {
+        Optional<Conversation> conversation = conversationRepository
+                .findByBusinessIdAndSenderPhone(business.getId(), phoneOf(event, business));
+        if (conversation.map(Conversation::getMode).orElse(null) == ConversationMode.HUMAN) {
+            return "Conversación en modo HUMAN";
+        }
+        boolean beforeRelease = event.getSendTime() != null && conversation.map(Conversation::getBotReleasedAt)
+                .map(event.getSendTime()::isBefore)
+                .orElse(false);
+        return beforeRelease ? "Mensaje anterior a la reactivación del bot" : null;
     }
 
     private Optional<Business> activeYCloudBusiness(YCloudWebhookEvent event) {
@@ -381,7 +448,7 @@ public class YCloudEventProcessor {
         event.setProcessedAt(Instant.now());
     }
 
-    private static void scheduleRetry(YCloudWebhookEvent event, String cause) {
+    static void scheduleRetry(YCloudWebhookEvent event, String cause) {
         event.setAttempts(event.getAttempts() + 1);
         event.setDetail(cause);
         if (event.getAttempts() >= MAX_ATTEMPTS) {
